@@ -213,8 +213,7 @@
       </section>
       <section class="card" id="cardService" aria-labelledby="hService">
         <h2 id="hService"><i class="ph ph-hard-drives"></i>Project service <span class="grow"></span><button id="service" class="pill" type="button" title="Check again">checking…</button></h2>
-        <p class="muted small">Runs the Unity Editor that imports, validates and builds your workbenches. A cold start takes 1–2 minutes; creating a workbench starts it when needed.</p>
-        <div class="card-actions"><button id="startService" class="btn small" type="button">Start service</button></div>
+        <p class="muted small">Runs the Unity Editor that imports, validates and builds your workbenches. It starts by itself when a workbench is created or read (a cold start takes 1–2 minutes), and stops when idle.</p>
       </section>
       <section class="card" id="cardVcs" aria-labelledby="hVcs">
         <h2 id="hVcs"><i class="ph ph-git-merge"></i>Version control</h2>
@@ -231,10 +230,10 @@
           <dt><label for="environment">Imports use</label></dt><dd><select id="environment"></select></dd>
           <dt><label for="platform">Add</label></dt>
           <dd class="inline"><select id="platform" aria-label="Platform for a new environment">
-            <option>Windows64</option><option>Linux64</option><option>MacOS64</option><option>iOS</option><option>Android</option><option>WebGL</option>
+            <option title="The Asset Pipeline API 1.0 manages one WebGL environment per workbench">WebGL</option>
           </select><button id="addEnvironment" class="btn small" type="button">Add</button></dd>
         </dl>
-        <p class="muted small">For the selected workbench. Imports for a platform create its environment when it's missing.</p>
+        <p class="muted small">The Asset Pipeline API 1.0 manages one WebGL environment per workbench: imports, images and content archives are made there.</p>
       </section>
       <section class="card" id="cardYou" aria-labelledby="hYou">
         <h2 id="hYou"><i class="ph ph-user"></i>You</h2>

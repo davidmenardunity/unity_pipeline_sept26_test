@@ -1,26 +1,33 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Pipeline.Client;
 
 /// <summary>
-/// Typed client for the Unity Pipeline, as served (production by default; PIPELINE_ENV=staging) through the
-/// pipeline broker (plus projectservice start/status on the internal host).
+/// Typed client for the Unity Asset Pipeline Client API 1.0
+/// (https://services.api.unity.com/api/asset-pipeline/v1; spec in Tools/openapi/asset-pipeline-client-1.0.yaml).
 ///
-/// Route shapes follow the broker's OpenAPI spec
-/// (Unity-Technologies/pipeline-broker, docs/openapi/broker-api-v1.yaml) and
-/// what staging actually does; the quirks are documented where they're handled.
+/// What 1.0 changed for this client:
+/// <list type="bullet">
+/// <item>Bearer only. A service account's key goes to the token exchange for a one-hour project token.</item>
+/// <item>No environments, profiles, jobs or project service routes: the project service starts when a
+///   workbench is created or read, and imports, thumbnails and content archives are per asset, in the one
+///   web (WebGL) environment the API manages.</item>
+/// <item>Reads of files, .meta, imports and archives are at the newest processed revision; asset lists, path
+///   lookups and asset facts can name a revision.</item>
+/// <item>"Not yet" is <c>202</c> with no body and a <c>Retry-After</c>: <see cref="ReadAsync"/> waits it out.</item>
+/// </list>
 /// </summary>
 public sealed class PipelineClient : IDisposable
 {
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     readonly HttpClient http;
-    readonly string clientBase;    // broker (public client host)
-    readonly string internalBase;  // projectservice start/status
-    readonly string internalHost;  // org and project directory (legacy Unity API)
+    readonly string host;          // https://services.api.unity.com (or staging)
+    readonly string clientBase;    // …/api/asset-pipeline/v1/organizations/{org}/projects/{project}
+    readonly string internalHost;  // org and project directory (legacy Unity API), token exchange for Genesis tokens
     readonly string collaborationBase;  // Unity Cloud Collaboration (annotations), same public host
 
     public PipelineConfig Config { get; }
@@ -33,7 +40,7 @@ public sealed class PipelineClient : IDisposable
 
     long nextCallId;
 
-    // Calls made while polling (readiness, jobs) are flagged so the activity
+    // Calls made while polling (202 waits, readiness) are flagged so the activity
     // panel can group them instead of listing every repeat.
     readonly AsyncLocal<bool> polling = new();
 
@@ -57,38 +64,95 @@ public sealed class PipelineClient : IDisposable
         Config = config;
         http = handler is null ? new HttpClient() : new HttpClient(handler);
         http.Timeout = Timeout.InfiniteTimeSpan;   // per-call timeouts below
-        http.DefaultRequestHeaders.Authorization = AuthHeader(config.Token);
-        var (client, @internal) = config.Environment == "production"
+        (host, internalHost) = config.Environment == "production"
             ? ("https://services.api.unity.com", "https://services.unity.com")
             : ("https://staging.services.api.unity.com", "https://staging.services.unity.com");
-        var scope = $"api/pipeline/v1/organizations/{config.OrganizationId}/projects/{config.ProjectId}";
-        clientBase = $"{client}/{scope}";
-        internalBase = $"{@internal}/{scope}";
-        internalHost = @internal;
-        collaborationBase = $"{client}/collaboration/v1";
+        clientBase = $"{host}/api/asset-pipeline/v1/organizations/{config.OrganizationId}/projects/{config.ProjectId}";
+        collaborationBase = $"{host}/collaboration/v1";
     }
 
     public void Dispose() => http.Dispose();
 
-    /// <summary>A service account key ("Basic …") goes out as Basic auth; anything else as a bearer.</summary>
-    static AuthenticationHeaderValue AuthHeader(string token) =>
-        token.StartsWith("Basic ", StringComparison.Ordinal) ? new("Basic", token[6..]) : new("Bearer", token);
-
     /// <summary>
-    /// A path inside the project as ONE URL segment. The gateway matches a path
-    /// parameter as a single segment, so "Assets/Scenes" must go out as
-    /// "Assets%2FScenes"; a literal '/' gives a gateway 404.
+    /// A path inside the project as ONE URL segment ("Assets/Scenes" goes out as "Assets%2FScenes"):
+    /// <c>files/{path}</c> takes it that way.
     /// </summary>
     public static string Segment(string projectPath) => Uri.EscapeDataString(projectPath.Trim('/'));
 
+    // ── authentication ──────────────────────────────────────────────────────
+
+    (string Token, DateTime Until)? exchanged;
+    readonly SemaphoreSlim exchanging = new(1, 1);
+
+    /// <summary>
+    /// The bearer to send: for a service account key ("Basic …") a project token from the token exchange, kept
+    /// until shortly before its hour is up; for a Genesis token (issuer unity-ads, or opaque), the Unity
+    /// Services token it exchanges for, since 1.0 refuses Genesis issuers (401 Jwt_issuer_is_not_configured);
+    /// any other token as it is.
+    /// </summary>
+    public async Task<string> AccessTokenAsync(CancellationToken ct = default)
+    {
+        if (!Config.Token.StartsWith("Basic ", StringComparison.Ordinal))
+        {
+            var info = TokenInfo.Inspect(Config.Token);
+            var genesis = info.Issuer is "unity-ads" || info.Kind == "unknown";
+            return genesis ? await ServicesTokenAsync(ct).ConfigureAwait(false) ?? Config.Token : Config.Token;
+        }
+        if (exchanged is { } e && DateTime.UtcNow < e.Until) return e.Token;
+        await exchanging.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (exchanged is { } again && DateTime.UtcNow < again.Until) return again.Token;
+            // Sent directly, not through SendAsync: the answer is a token, and the activity log records bodies.
+            var url = $"{host}/auth/v1/token-exchange?projectId={Uri.EscapeDataString(Config.ProjectId)}";
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json") };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Config.Token[6..]);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(30));
+            using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
+            if (status is < 200 or >= 300)
+            {
+                var failure = PipelineApiException.FromResponse("POST", "auth/v1/token-exchange", status, bytes);
+                throw new PipelineApiException("POST", "auth/v1/token-exchange", status, failure.Code,
+                    $"the service account key was refused ({failure.Detail ?? "no detail"}): check the key id and secret, and that the account has a role on project {Config.ProjectId}",
+                    failure.RequestId, false);
+            }
+            using var doc = JsonDocument.Parse(bytes);
+            var token = (doc.RootElement.TryGetProperty("accessToken", out var a) ? a.GetString()
+                         : doc.RootElement.TryGetProperty("token", out var t) ? t.GetString() : null)
+                        ?? throw new PipelineApiException("POST", "auth/v1/token-exchange", status, null, "no accessToken in the exchange's answer", null, false);
+            var until = (TokenInfo.Inspect(token).ExpiresAt?.UtcDateTime ?? DateTime.UtcNow.AddHours(1)) - TimeSpan.FromMinutes(5);
+            exchanged = (token, until);
+            return token;
+        }
+        finally { exchanging.Release(); }
+    }
+
     // ── transport ───────────────────────────────────────────────────────────
+
+    /// <summary>An answer with the headers 1.0 steers by.</summary>
+    sealed record Answer(int Status, byte[] Body, TimeSpan? RetryAfter, string? Location);
 
     async Task<(int Status, byte[] Body)> SendAsync(HttpMethod method, string url, object? json,
         HttpContent? content, string accept, TimeSpan timeout, CancellationToken ct, string? bearer = null)
     {
+        var a = await SendFullAsync(method, url, json, content, accept, timeout, ct, bearer).ConfigureAwait(false);
+        return (a.Status, a.Body);
+    }
+
+    async Task<Answer> SendFullAsync(HttpMethod method, string url, object? json, HttpContent? content, string accept,
+        TimeSpan timeout, CancellationToken ct, string? bearer = null, IReadOnlyDictionary<string, string>? headers = null)
+    {
         using var request = new HttpRequestMessage(method, url);
         request.Headers.Accept.ParseAdd(accept);
-        if (bearer is not null) request.Headers.Authorization = AuthHeader(bearer);
+        request.Headers.Authorization = ReferenceEquals(bearer, KeyAuth) && Config.Token.StartsWith("Basic ", StringComparison.Ordinal)
+            ? new AuthenticationHeaderValue("Basic", Config.Token[6..])
+            : new AuthenticationHeaderValue("Bearer", ReferenceEquals(bearer, KeyAuth) ? await AccessTokenAsync(ct).ConfigureAwait(false)
+                : bearer ?? await AccessTokenAsync(ct).ConfigureAwait(false));
+        if (headers is not null)
+            foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
         byte[]? sentBytes = null;
         if (json is not null)
         {
@@ -109,11 +173,16 @@ public sealed class PipelineClient : IDisposable
         var watch = Stopwatch.StartNew();
         int status;
         byte[] body;
+        TimeSpan? retryAfter;
+        string? location;
         try
         {
             using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
             status = (int)response.StatusCode;
             body = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
+            retryAfter = response.Headers.RetryAfter is { } ra
+                ? ra.Delta ?? (ra.Date is { } d ? d - DateTimeOffset.UtcNow : null) : null;
+            location = response.Headers.Location?.ToString();
             exchange = exchange with
             {
                 Status = status,
@@ -131,13 +200,13 @@ public sealed class PipelineClient : IDisposable
             throw ex;
         }
 
-        PipelineApiException? failure = status is >= 200 and < 300
+        PipelineApiException? failure = status is >= 200 and < 300 or 304
             ? null : PipelineApiException.FromResponse(method.Method, ShortPath(url), status, body);
         Report(id, started, method.Method, url, status, watch.Elapsed, failure, isPoll, exchange);
-        return (status, body);
+        return new Answer(status, body, retryAfter, location);
     }
 
-    /// <summary>The request as it will go out: default headers included, token redacted.</summary>
+    /// <summary>The request as it will go out: headers included, token redacted.</summary>
     async Task<ApiExchange> DescribeRequestAsync(HttpRequestMessage request, byte[]? sentBytes, CancellationToken ct)
     {
         var content = request.Content;
@@ -146,7 +215,7 @@ public sealed class PipelineClient : IDisposable
         var binary = false;
         if (content is not null)
         {
-            // Read text bodies only; binary uploads (blobs) are described by their headers.
+            // Read text bodies only; binary uploads are described by their headers.
             var bytes = sentBytes ?? (type is null || !type.Contains("octet-stream")
                 ? await content.ReadAsByteArrayAsync(ct).ConfigureAwait(false) : null);
             body = bytes is null ? $"({content.Headers.ContentLength:N0} bytes, {type})"
@@ -164,65 +233,162 @@ public sealed class PipelineClient : IDisposable
             failure?.RequestId, failure?.Code, failure?.Detail, isPoll, exchange));
 
     string ShortPath(string url) =>
-        url.Replace(clientBase, "…").Replace(internalBase, "…(internal)").Replace(internalHost, "(internal)")
-            .Replace(collaborationBase, "(collaboration)");
+        url.Replace(clientBase, "…").Replace(internalHost, "(internal)").Replace(collaborationBase, "(collaboration)");
 
-    async Task<T> JsonAsync<T>(HttpMethod method, string url, object? body = null,
-        TimeSpan? timeout = null, CancellationToken ct = default, params int[] alsoOk)
-    {
-        var (status, bytes) = await SendAsync(method, url, body, null, "application/json",
-            timeout ?? TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-        if (status is < 200 or >= 300 && Array.IndexOf(alsoOk, status) < 0)
-            throw PipelineApiException.FromResponse(method.Method, ShortPath(url), status, bytes);
-        return JsonSerializer.Deserialize<T>(bytes, Json)
-               ?? throw new PipelineApiException(method.Method, ShortPath(url), status, null, "empty body", null, false);
-    }
-
-    async Task NoContentAsync(HttpMethod method, string url, object? body = null, CancellationToken ct = default,
-        TimeSpan? timeout = null)
-    {
-        var (status, bytes) = await SendAsync(method, url, body, null, "application/json",
-            timeout ?? TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-        if (status is < 200 or >= 300)
-            throw PipelineApiException.FromResponse(method.Method, ShortPath(url), status, bytes);
-    }
-
-    // ── VCS connections ─────────────────────────────────────────────────────
+    PipelineApiException Failure(string method, string url, int status, byte[] body) =>
+        PipelineApiException.FromResponse(method, ShortPath(url), status, body);
 
     /// <summary>
-    /// The project's source-control connections (Build Automation v3: id, name, type, url, gitProvider):
-    /// what a workbench's vcsConnectionId names. Read-only here; they're created in the dashboard.
+    /// 1.0's "not yet": <c>202</c> with no body and a <c>Retry-After</c> (the project service is starting,
+    /// the revision isn't processed, the import or archive is still being made). Sends again after the
+    /// delay it asks for, as a poll, until another answer or <paramref name="budget"/> runs out.
     /// </summary>
-    public async Task<byte[]> ListVcsConnectionsJsonAsync(CancellationToken ct = default)
+    async Task<Answer> ReadAsync(HttpMethod method, string url, object? body, string accept, IProgress<string>? progress,
+        CancellationToken ct, TimeSpan? budget = null, IReadOnlyDictionary<string, string>? headers = null,
+        Func<HttpContent>? content = null, TimeSpan? timeout = null)
     {
-        var host = Config.Environment == "production" ? "build-automation.services.api.unity.com" : "build-automation.staging.services.api.unity.com";
-        var url = $"https://{host}/v3/orgs/{Uri.EscapeDataString(Config.OrganizationId)}/projects/{Uri.EscapeDataString(Config.ProjectId)}/connections";
-        var (status, bytes) = await SendAsync(HttpMethod.Get, url, null, null, "application/json", TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
-        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse("GET", url, status, bytes);
-        return bytes;
+        var deadline = DateTime.UtcNow + (budget ?? TimeSpan.FromMinutes(15));
+        var first = true;
+        while (true)
+        {
+            Answer a;
+            using (first ? null : Polling())
+                a = await SendFullAsync(method, url, body, content?.Invoke(), accept, timeout ?? TimeSpan.FromSeconds(120), ct, null, headers)
+                    .ConfigureAwait(false);
+            first = false;
+            // A 202 that carries a body is an answer (a create or pull that's under way), not a "not yet".
+            if (a.Status != 202 || a.Body.Length > 0 || DateTime.UtcNow > deadline) return a;
+            var wait = a.RetryAfter is { } r ? TimeSpan.FromSeconds(Math.Clamp(r.TotalSeconds, 1, 30)) : TimeSpan.FromSeconds(3);
+            progress?.Report($"not ready yet; asking again in {wait.TotalSeconds:0}s");
+            await Task.Delay(wait, ct).ConfigureAwait(false);
+        }
+    }
+
+    async Task<T> ReadJsonAsync<T>(HttpMethod method, string url, object? body = null, CancellationToken ct = default,
+        IProgress<string>? progress = null, TimeSpan? budget = null)
+    {
+        var a = await ReadAsync(method, url, body, "application/json", progress, ct, budget).ConfigureAwait(false);
+        if (a.Status == 202) throw new PipelineApiException(method.Method, ShortPath(url), 202, "not_ready",
+            "still not ready after waiting; try again in a moment", null, false);
+        if (a.Status is < 200 or >= 300) throw Failure(method.Method, url, a.Status, a.Body);
+        return JsonSerializer.Deserialize<T>(a.Body, Json)
+               ?? throw new PipelineApiException(method.Method, ShortPath(url), a.Status, null, "empty body", null, false);
+    }
+
+    async Task<byte[]> ReadBytesAsync(string url, IProgress<string>? progress, CancellationToken ct, TimeSpan? budget = null)
+    {
+        var a = await ReadAsync(HttpMethod.Get, url, null, "*/*", progress, ct, budget).ConfigureAwait(false);
+        if (a.Status == 202) throw new PipelineApiException("GET", ShortPath(url), 202, "not_ready",
+            "still not ready after waiting; try again in a moment", null, false);
+        if (a.Status is < 200 or >= 300) throw Failure("GET", url, a.Status, a.Body);
+        return a.Body;
+    }
+
+    static Dictionary<string, string> Idempotent(string key) => new() { ["Idempotency-Key"] = key };
+
+    // ── project service ─────────────────────────────────────────────────────
+    // 1.0 has no start or status route: the workbench list reports the project service's state, and creating
+    // or reading a workbench starts it.
+
+    public async Task<ProjectServiceStatus> GetProjectServiceStatusAsync(CancellationToken ct = default)
+    {
+        var a = await SendFullAsync(HttpMethod.Get, $"{clientBase}/workbenches?limit=1", null, null, "application/json",
+            TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300) throw Failure("GET", $"{clientBase}/workbenches", a.Status, a.Body);
+        var list = JsonSerializer.Deserialize<WorkbenchListing>(a.Body, Json)!;
+        var state = list.ProjectService ?? "unknown";
+        var message = state switch
+        {
+            "not_provisioned" => "Not running. It starts when a workbench is created or read.",
+            "starting" => $"Starting{(a.RetryAfter is { } r ? $" (ask again in {r.TotalSeconds:0} s)" : "")}.",
+            "stopping" => "Stopping. It starts again when a workbench is created or read.",
+            "failed" => "It failed to start. Reading or creating a workbench tries again.",
+            _ => null,
+        };
+        return new ProjectServiceStatus(state, message, null);
+    }
+
+    /// <summary>Start the project service: reading a workbench does. Without any, the next create will.</summary>
+    public async Task StartProjectServiceAsync(CancellationToken ct = default)
+    {
+        var first = (await ListWorkbenchSummariesAsync(ct).ConfigureAwait(false)).FirstOrDefault();
+        if (first?.WorkbenchId is { } id)
+            await SendFullAsync(HttpMethod.Get, Wb(id), null, null, "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Start the project service if it isn't ready, and wait until it is (or until a create would start it).</summary>
+    public async Task EnsureProjectServiceAsync(IProgress<string>? progress = null, CancellationToken ct = default)
+    {
+        var status = await GetProjectServiceStatusAsync(ct).ConfigureAwait(false);
+        if (status.IsReady) return;
+        if ((await ListWorkbenchSummariesAsync(ct).ConfigureAwait(false)).Count == 0) return;   // the create starts it
+        progress?.Report("starting the project service…");
+        await StartProjectServiceAsync(ct).ConfigureAwait(false);
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(6);
+        using var _ = Polling();
+        while (DateTime.UtcNow < deadline)
+        {
+            status = await GetProjectServiceStatusAsync(ct).ConfigureAwait(false);
+            if (status.IsReady) return;
+            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+        }
+        throw new TimeoutException($"project service not ready after 6 min (last: {status.Status})");
+    }
+
+    /// <summary>The editor versions a project service can run (newest first).</summary>
+    public async Task<IReadOnlyList<string>> ListEditorVersionsAsync(CancellationToken ct = default) =>
+        (await ReadJsonAsync<EditorVersionListing>(HttpMethod.Get, $"{clientBase}/editor-versions", ct: ct).ConfigureAwait(false))
+        .EditorVersions ?? [];
+
+    // ── repository connections (Integration Manager, through 1.0) ───────────
+    // A service account gets 401 on all of these.
+
+    /// <summary>The project's repository connections, flattened for the page: id, name, type, url.</summary>
+    public async Task<IReadOnlyList<VcsConnection>> ListVcsConnectionsAsync(CancellationToken ct = default)
+    {
+        var all = new List<VcsConnection>();
+        string? next = null;
+        do
+        {
+            var url = $"{clientBase}/connections?limit=100" + (next is null ? "" : "&next=" + Uri.EscapeDataString(next));
+            var page = await ReadJsonAsync<JsonObject>(HttpMethod.Get, url, ct: ct).ConfigureAwait(false);
+            foreach (var c in (page["results"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                string? S(string name) => c[name]?.GetValueKind() == JsonValueKind.String ? c[name]!.GetValue<string>() : null;
+                var target = S("target");
+                var providerHost = S("providerHost");
+                all.Add(new VcsConnection(S("connectionId") ?? "", target ?? S("connectionId") ?? "", S("providerType"),
+                    S("cloneUrl") ?? (providerHost is not null && target is not null ? $"https://{providerHost}/{target}" : null),
+                    S("scope"), S("revoked") is not null || S("locked") is not null));
+            }
+            next = page["next"]?.GetValueKind() == JsonValueKind.String ? page["next"]!.GetValue<string>() : null;
+            if (next is { Length: 0 }) next = null;
+        } while (next is not null);
+        return all;
     }
 
     /// <summary>
-    /// Create a git connection for the project (Build Automation's internal v2 API) that reaches
-    /// <paramref name="repositoryUrl"/> over HTTPS as <paramref name="user"/> with <paramref name="password"/>
-    /// (a personal access token that can push). Returns the connection as JSON (its id, name, type, url).
+    /// Connect the project to a repository host's organization, group or server (a single repository is
+    /// refused, UIM0309). <paramref name="repositoryUrl"/> names it: https://github.com/owner/repo connects
+    /// "owner" on github.com. Returns the connection as JSON.
     /// </summary>
-    /// <remarks>
-    /// Sent directly, not through SendAsync: the body carries the token, and the activity log records
-    /// bodies. The answer doesn't include it (Build Automation never returns credentials).
-    /// </remarks>
-    public async Task<byte[]> CreateVcsConnectionAsync(string name, string repositoryUrl, string? user, string? password,
-        CancellationToken ct = default)
+    /// <remarks>Sent directly, not through SendAsync: the body carries the credential, and the activity log records bodies.</remarks>
+    public async Task<byte[]> CreateVcsConnectionAsync(string repositoryUrl, string credential, CancellationToken ct = default)
     {
-        var url = $"{internalHost}/api/build-automation/v2/orgs/{Uri.EscapeDataString(Config.OrganizationId)}/projects/{Uri.EscapeDataString(Config.ProjectId)}/connections";
-        // No credentials: a read-only connection to a public repo.
-        var body = user is null ? JsonSerializer.Serialize(new { type = "git", url = repositoryUrl, name })
-            : JsonSerializer.Serialize(new { type = "git", url = repositoryUrl, name, user, pass = password });
+        var uri = new Uri(repositoryUrl.Trim().Replace(".git", ""));
+        var owner = uri.AbsolutePath.Trim('/').Split('/')[0];
+        var provider = uri.Host.Contains("github", StringComparison.OrdinalIgnoreCase) ? "GitHub"
+            : uri.Host.Contains("gitlab", StringComparison.OrdinalIgnoreCase) ? "GitLab" : "Generic";
+        var body = provider == "Generic"
+            ? JsonSerializer.Serialize(new { providerType = provider, credential, target = $"{uri.Scheme}://{uri.Host}/{owner}" })
+            : JsonSerializer.Serialize(new { providerType = provider, credential, providerHost = uri.Host, target = owner });
+        var url = $"{clientBase}/connections";
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
         };
         request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await AccessTokenAsync(ct).ConfigureAwait(false));
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(60));
         using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
@@ -230,27 +396,25 @@ public sealed class PipelineClient : IDisposable
         var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
         if (status is < 200 or >= 300)
         {
-            // The whole answer (validation errors list the fields in `details`), with the token blanked
-            // in case it's echoed back.
-            var text = System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 3000));
-            if (!string.IsNullOrEmpty(password)) text = text.Replace(password, "(token)");
-            throw new PipelineApiException("POST", ShortPath(url), status, null, text, null, false);
+            var failure = Failure("POST", url, status, bytes);
+            var detail = failure.Detail ?? "";
+            if (!string.IsNullOrEmpty(credential)) detail = detail.Replace(credential, "(token)");
+            throw new PipelineApiException("POST", ShortPath(url), status, failure.Code, detail, failure.RequestId, false);
         }
         return bytes;
     }
 
-    /// <summary>Build Automation checks the connection through its provider (nothing is stored). Null when it's fine, else why not.</summary>
-    public async Task<string?> ValidateVcsConnectionAsync(string connectionId, CancellationToken ct = default)
+    public async Task DeleteVcsConnectionAsync(string connectionId, CancellationToken ct = default)
     {
-        var host = Config.Environment == "production" ? "build-automation.services.api.unity.com" : "build-automation.staging.services.api.unity.com";
-        var url = $"https://{host}/v3/orgs/{Uri.EscapeDataString(Config.OrganizationId)}/projects/{Uri.EscapeDataString(Config.ProjectId)}/connections/{Uri.EscapeDataString(connectionId)}/validate";
-        var (status, bytes) = await SendAsync(HttpMethod.Post, url, new { }, null, "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-        return status is >= 200 and < 300 ? null : $"HTTP {status}: {System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 1500))}";
+        var url = $"{clientBase}/connections/{Uri.EscapeDataString(connectionId)}";
+        var a = await SendFullAsync(HttpMethod.Delete, url, null, null, "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300) throw Failure("DELETE", url, a.Status, a.Body);
     }
 
-    public Task DeleteVcsConnectionAsync(string connectionId, CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Delete,
-            $"{internalHost}/api/build-automation/v2/orgs/{Uri.EscapeDataString(Config.OrganizationId)}/projects/{Uri.EscapeDataString(Config.ProjectId)}/connections/{Uri.EscapeDataString(connectionId)}", ct: ct);
+    /// <summary>The repositories a connection reaches (name, fullName, defaultBranch).</summary>
+    public async Task<JsonObject> ListConnectionRepositoriesAsync(string connectionId, CancellationToken ct = default) =>
+        await ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{clientBase}/connections/{Uri.EscapeDataString(connectionId)}/repositories?limit=100", ct: ct)
+            .ConfigureAwait(false);
 
     // ── collaboration ───────────────────────────────────────────────────────
 
@@ -268,14 +432,14 @@ public sealed class PipelineClient : IDisposable
             content = new ByteArrayContent(body);
             content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType ?? "application/json");
         }
-        // Collaboration only trusts Unity Cloud tokens, not the Genesis (unity-ads) token Pipeline takes:
-        // a token given for it, else the configured one exchanged.
-        // The gateway takes only JWTs: a Genesis access token (opaque) is exchanged for one first.
+        // Collaboration trusts Unity Cloud tokens, not the Genesis (unity-ads) token a user may paste:
+        // a token given for it, else the configured one exchanged (a service account's project token as is).
         var token = Config.CollaborationToken is { Length: > 0 } given
             ? given.StartsWith("eyJ", StringComparison.Ordinal) ? given
               : await ServicesTokenAsync(ct, given).ConfigureAwait(false)
                 ?? throw new PipelineApiException("POST", "genesis-token-exchange", 401, null,
                     "the token for comments couldn't be exchanged for a Unity Services token: it may have expired", null, false)
+            : Config.Token.StartsWith("Basic ", StringComparison.Ordinal) ? await AccessTokenAsync(ct).ConfigureAwait(false)
             : await ServicesTokenAsync(ct).ConfigureAwait(false) ?? Config.Token;
         return await SendAsync(method, $"{collaborationBase}/{path.TrimStart('/')}", null, content, "application/json",
             TimeSpan.FromSeconds(60), ct, token).ConfigureAwait(false);
@@ -283,15 +447,11 @@ public sealed class PipelineClient : IDisposable
 
     (string? Token, DateTime Until, string From)? servicesToken;
 
-    /// <summary>
-    /// The configured Genesis token exchanged for a Unity Services token (what com.unity.cloud.identity
-    /// does), cached until shortly before it expires.
-    /// </summary>
     /// <summary>Whether a Genesis access token can be exchanged for a Unity Services JWT (what comments need).</summary>
     public async Task<bool> CanExchangeGenesisAsync(string genesis, CancellationToken ct = default) =>
         await ServicesTokenAsync(ct, genesis).ConfigureAwait(false) is not null;
 
-    /// <remarks>Null when the exchange refuses the token (not a Genesis token): it's then sent as is.</remarks>
+    /// <summary>A Genesis token exchanged for a Unity Services JWT, cached; null when the exchange refuses it.</summary>
     async Task<string?> ServicesTokenAsync(CancellationToken ct, string? genesis = null)
     {
         genesis ??= Config.Token;
@@ -305,7 +465,6 @@ public sealed class PipelineClient : IDisposable
         };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
-        // A plain client: the exchange takes the token in its body, not as a bearer.
         using var plain = new HttpClient();
         using var response = await plain.SendAsync(request, cts.Token).ConfigureAwait(false);
         var status = (int)response.StatusCode;
@@ -318,165 +477,19 @@ public sealed class PipelineClient : IDisposable
         using var doc = JsonDocument.Parse(bytes);
         var token = doc.RootElement.GetProperty("token").GetString()
                     ?? throw new PipelineApiException("POST", ShortPath(url), status, null, "no token in the exchange response", null, false);
-        var until = DateTime.UtcNow.AddMinutes(10);
-        try
-        {
-            var payload = token.Split('.')[1].Replace('-', '+').Replace('_', '/');
-            payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
-            using var claims = JsonDocument.Parse(Convert.FromBase64String(payload));
-            if (claims.RootElement.TryGetProperty("exp", out var exp))
-                until = DateTimeOffset.FromUnixTimeSeconds(exp.GetInt64()).UtcDateTime - TimeSpan.FromMinutes(2);
-        }
-        catch (Exception e) when (e is FormatException or JsonException or IndexOutOfRangeException) { }
+        var until = (TokenInfo.Inspect(token).ExpiresAt?.UtcDateTime ?? DateTime.UtcNow.AddMinutes(12)) - TimeSpan.FromMinutes(2);
         servicesToken = (token, until, genesis);
         return token;
     }
 
-    // ── jobs and asynchronous reads ─────────────────────────────────────────
-
-    public Task<Job> GetJobAsync(string jobId, CancellationToken ct = default) =>
-        JsonAsync<Job>(HttpMethod.Get, $"{clientBase}/jobs/{jobId}", ct: ct);
-
-    public async Task<Job> WaitForJobAsync(string jobId, TimeSpan budget, IProgress<string>? progress = null,
-        CancellationToken ct = default)
-    {
-        var deadline = DateTime.UtcNow + budget;
-        string? shown = null;
-        using var _ = Polling();
-        while (true)
-        {
-            var job = await GetJobAsync(jobId, ct).ConfigureAwait(false);
-            if (job.Shown != shown) progress?.Report($"job {jobId[..Math.Min(8, jobId.Length)]}: {job.Shown}");
-            shown = job.Shown;
-            if (job.IsDone) return job;
-            if (DateTime.UtcNow > deadline)
-                throw new TimeoutException($"job {jobId} still {job.Shown} after {budget.TotalSeconds:0}s");
-            await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Reads such as asset-guid and source can answer 202 the first time (the project service
-    /// has to produce the data). With a jobId: wait for the job, then ask again. Without one
-    /// (since October 2026 a plain "not yet"): wait a little and ask again, unless the answer
-    /// says it's terminal (e.g. a preview for an asset type that has none).
-    /// Since November 2026 reads that used to stay at 202 forever end with an error instead
-    /// (404 invalid_revision, 409 editor_unavailable, 422 no_preview); those come back as they are.
-    /// </summary>
-    async Task<(int Status, byte[] Body)> ReadAsync(HttpMethod method, string url, object? body, string accept,
-        IProgress<string>? progress, CancellationToken ct)
-    {
-        var jobWaits = 0;
-        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(10);
-        while (true)
-        {
-            var (status, bytes) = await SendAsync(method, url, body, null, accept, TimeSpan.FromSeconds(120), ct)
-                .ConfigureAwait(false);
-            if (status != 202 || IsTerminal(bytes) || DateTime.UtcNow > deadline) return (status, bytes);
-            if (TryJobId(bytes) is { } job)
-            {
-                if (jobWaits++ >= 3) return (status, bytes);
-                await WaitForJobAsync(job, TimeSpan.FromMinutes(10), progress, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                using (Polling())
-                    await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
-            }
-        }
-    }
-
-    static bool IsTerminal(byte[] body)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            return doc.RootElement.TryGetProperty("disposition", out var d) && d.GetString() == "terminal";
-        }
-        catch (JsonException) { return false; }
-    }
-
-    static string? ErrorCode(byte[] body) => PipelineApiException.FromResponse("", "", 0, body).Code;
-
-    static string? TryJobId(byte[] body)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            return doc.RootElement.TryGetProperty("jobId", out var j) ? j.GetString() : null;
-        }
-        catch (JsonException) { return null; }
-    }
-
-    byte[] EnsureOk(string method, string url, (int Status, byte[] Body) r) =>
-        r.Status is >= 200 and < 300 ? r.Body : throw PipelineApiException.FromResponse(method, ShortPath(url), r.Status, r.Body);
-
-    // ── project service (internal host) ─────────────────────────────────────
-
-    // Since October 2026 the project service is addressed per project (…/projects/{p}/projectservice/…);
-    // until then it was per branch (…/branches/{b}/projectservice/…), which now answers a gateway 404
-    // (code 54, no route). Try the project-level route, and fall back while either may be served.
-    string ProjectServiceUrl(string action) => $"{internalBase}/projectservice/{action}";
-    string BranchProjectServiceUrl(string action) =>
-        $"{internalBase}/branches/{Uri.EscapeDataString(Config.Branch)}/projectservice/{action}";
-
-    static bool IsNoRoute(int status, byte[] body) =>
-        status == 404 && PipelineApiException.FromResponse("", "", status, body).Code == "54";
-
-    public async Task<ProjectServiceStatus> GetProjectServiceStatusAsync(CancellationToken ct = default)
-    {
-        try
-        {
-            return await JsonAsync<ProjectServiceStatus>(HttpMethod.Get, ProjectServiceUrl("status"), ct: ct).ConfigureAwait(false);
-        }
-        catch (PipelineApiException e) when (e is { Status: 404, Code: "54" })
-        {
-            return await JsonAsync<ProjectServiceStatus>(HttpMethod.Get, BranchProjectServiceUrl("status"), ct: ct).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Ask for the project service to start, without waiting. A 409 (already starting or running) is fine.</summary>
-    public async Task StartProjectServiceAsync(CancellationToken ct = default)
-    {
-        var url = ProjectServiceUrl("start");
-        var (code, body) = await SendAsync(HttpMethod.Post, url, new { region = Config.Region }, null,
-            "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-        if (IsNoRoute(code, body))
-        {
-            url = BranchProjectServiceUrl("start");
-            (code, body) = await SendAsync(HttpMethod.Post, url, new { region = Config.Region }, null,
-                "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-        }
-        if (code is < 200 or >= 300 && code != 409)
-            throw PipelineApiException.FromResponse("POST", ShortPath(url), code, body);
-    }
-
-    /// <summary>Start the project service if it isn't ready, and wait until it is. It idles out overnight.</summary>
-    public async Task EnsureProjectServiceAsync(IProgress<string>? progress = null, CancellationToken ct = default)
-    {
-        var status = await GetProjectServiceStatusAsync(ct).ConfigureAwait(false);
-        if (status.IsReady) return;
-        progress?.Report("starting the project service…");
-        if (!status.IsStarting)   // already starting (someone else asked): just wait
-            await StartProjectServiceAsync(ct).ConfigureAwait(false);
-
-        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
-        string? shown = null;
-        using var _ = Polling();
-        while (DateTime.UtcNow < deadline)
-        {
-            status = await GetProjectServiceStatusAsync(ct).ConfigureAwait(false);
-            if (status.Status != shown) progress?.Report($"project service: {status.Status}");
-            shown = status.Status;
-            if (status.IsReady) return;
-            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-        }
-        throw new TimeoutException($"project service not ready after 5 min (last: {shown})");
-    }
-
     // ── org and projects (internal host, legacy Unity API) ──────────────────
-    // The broker has no project list. These take the org's numeric id (ORG_ID)
-    // and need only the token, so the config's project can still be empty.
+    // 1.0 has no project list. These take the org's numeric id (ORG_ID); a service account scoped to one
+    // project may not be allowed them.
+
+    // The legacy project list doesn't trust the exchanged project token (issuer services.unity.com: "Untrusted
+    // issuer"); it takes the service account's key itself as Basic auth, and then needs an org-level role.
+    // (The legacy org and members routes take neither, so a service account can't read them.)
+    static readonly string KeyAuth = new("key-auth");
 
     string Org => $"{internalHost}/api/unity/legacy/v1/organizations/{Uri.EscapeDataString(Config.OrganizationId)}";
 
@@ -486,12 +499,16 @@ public sealed class PipelineClient : IDisposable
         var url = $"{internalHost}/api/access/legacy/v1/organizations/{Uri.EscapeDataString(Config.OrganizationId)}/members?limit=1000&offset=0";
         var (status, bytes) = await SendAsync(HttpMethod.Get, url, null, null, "application/json", TimeSpan.FromSeconds(30), ct)
             .ConfigureAwait(false);
-        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse("GET", ShortPath(url), status, bytes);
+        if (status is < 200 or >= 300) throw Failure("GET", url, status, bytes);
         return bytes;
     }
 
-    public Task<Organization> GetOrganizationAsync(CancellationToken ct = default) =>
-        JsonAsync<Organization>(HttpMethod.Get, Org, ct: ct);
+    public async Task<Organization> GetOrganizationAsync(CancellationToken ct = default)
+    {
+        var (status, bytes) = await SendAsync(HttpMethod.Get, Org, null, null, "application/json", TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+        if (status is < 200 or >= 300) throw Failure("GET", Org, status, bytes);
+        return JsonSerializer.Deserialize<Organization>(bytes, Json)!;
+    }
 
     /// <summary>The org's Unity Cloud projects, every page; archived ones included (see <see cref="CloudProject.ArchivedAt"/>).</summary>
     public async Task<IReadOnlyList<CloudProject>> ListProjectsAsync(CancellationToken ct = default)
@@ -499,8 +516,10 @@ public sealed class PipelineClient : IDisposable
         var all = new List<CloudProject>();
         while (true)
         {
-            var page = await JsonAsync<ProjectPage>(HttpMethod.Get, $"{Org}/projects?limit=100&offset={all.Count}", ct: ct)
-                .ConfigureAwait(false);
+            var url = $"{Org}/projects?limit=100&offset={all.Count}";
+            var (status, bytes) = await SendAsync(HttpMethod.Get, url, null, null, "application/json", TimeSpan.FromSeconds(30), ct, KeyAuth).ConfigureAwait(false);
+            if (status is < 200 or >= 300) throw Failure("GET", url, status, bytes);
+            var page = JsonSerializer.Deserialize<ProjectPage>(bytes, Json)!;
             all.AddRange(page.Results);
             if (page.Results.Count == 0 || all.Count >= page.Total) return all;
         }
@@ -508,596 +527,467 @@ public sealed class PipelineClient : IDisposable
 
     // ── workbenches ─────────────────────────────────────────────────────────
 
-    string Wb(string workbenchId) => $"{clientBase}/workbenches/{workbenchId}";
+    string Wb(string workbenchId) => $"{clientBase}/workbenches/{Uri.EscapeDataString(workbenchId)}";
 
-    /// <summary>The caller's workbenches (retired ones excluded).</summary>
-    /// <remarks>
-    /// Since November 2026 the list answers an org owner or manager with everyone's workbenches;
-    /// <c>?include=owned</c> keeps it to the caller's own, as before.
-    /// </remarks>
-    public async Task<IReadOnlyList<Workbench>> ListWorkbenchesAsync(CancellationToken ct = default)
+    // The list is the only place 1.0 names a workbench's git branch (upstreamBranch): kept for GetWorkbenchAsync.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, WorkbenchSummary> summaries = new();
+
+    async Task<IReadOnlyList<WorkbenchSummary>> ListWorkbenchSummariesAsync(CancellationToken ct)
     {
-        // Until October 2026 the list was {items:[…]} with each workbench's branchName; since then it is
-        // {workbenches:[…]} without branchName. Accept both, and read a missing branch from the workbench.
-        var list = await JsonAsync<WorkbenchList>(HttpMethod.Get, $"{clientBase}/workbenches?include=owned", ct: ct).ConfigureAwait(false);
-        var items = list.Items ?? list.Workbenches ?? [];
-        var filled = await Task.WhenAll(items.Select(async w =>
-        {
-            if (!string.IsNullOrEmpty(w.BranchName)) return w;
-            try
-            {
-                var details = await GetWorkbenchAsync(w.WorkbenchId, ct).ConfigureAwait(false);
-                return details with { CreatedAt = details.CreatedAt ?? w.CreatedAt };
-            }
-            catch (PipelineApiException) { return w; }   // still listed, just without its branch
-        })).ConfigureAwait(false);
-        return filled;
-    }
-
-    /// <summary>
-    /// One workbench. Since October 2026 the answer has neither workbenchId nor branchName:
-    /// the id is the one asked for, and the branch is the plain key of its <c>branches</c> map
-    /// (the others are "{branch}/{guid}" working branches).
-    /// </summary>
-    public async Task<Workbench> GetWorkbenchAsync(string workbenchId, CancellationToken ct = default)
-    {
-        var wb = await JsonAsync<Workbench>(HttpMethod.Get, Wb(workbenchId), timeout: TimeSpan.FromSeconds(90), ct: ct)
-            .ConfigureAwait(false);
-        return wb with
-        {
-            WorkbenchId = string.IsNullOrEmpty(wb.WorkbenchId) ? workbenchId : wb.WorkbenchId,
-            BranchName = !string.IsNullOrEmpty(wb.BranchName) ? wb.BranchName
-                : wb.Branches?.Keys.FirstOrDefault(k => !k.Contains('/')) ?? wb.Branches?.Keys.FirstOrDefault(),
-        };
-    }
-
-    /// <summary>A git workbench on <paramref name="branch"/>; without a name Pipeline generates "wb-{uuid}".</summary>
-    /// <remarks>
-    /// With <paramref name="vcsConnectionId"/>, Pipeline reaches the repo through that VCS connection (its
-    /// credentials), which is what lets it publish (push) back; without one it clones the public URL, read-only.
-    /// </remarks>
-    public Task<Workbench> CreateWorkbenchAsync(string repositoryUrl, string branch, string? name = null, CancellationToken ct = default,
-        string? vcsConnectionId = null)
-    {
-        var body = new System.Text.Json.Nodes.JsonObject { ["type"] = "git", ["branch"] = branch, ["repo"] = repositoryUrl };
-        if (!string.IsNullOrWhiteSpace(name)) body["name"] = name.Trim();
-        if (!string.IsNullOrWhiteSpace(vcsConnectionId)) body["vcsConnectionId"] = vcsConnectionId.Trim();
-        return JsonAsync<Workbench>(HttpMethod.Post, $"{clientBase}/workbenches", body, TimeSpan.FromSeconds(120), ct);
-    }
-
-    /// <summary>Soft stop: releases the worker; the workbench leaves the listing but can still be read.</summary>
-    public Task RetireWorkbenchAsync(string workbenchId, CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Post, $"{Wb(workbenchId)}/stop", ct: ct);
-
-    public Task DeleteWorkbenchAsync(string workbenchId, CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Delete, Wb(workbenchId), ct: ct);
-
-    /// <summary>
-    /// Where the workbench stands: settled (with the revision reads can use), settling, gone or unknown.
-    /// Since October 2026 that's …/head {branch, head, settledRevision, settling}; …/readiness
-    /// (gone since then) is still tried if …/head has no route. head's own fields changed later the same
-    /// month (validatedRevision/validating); see <see cref="WorkbenchHead"/>.
-    /// </summary>
-    public async Task<WorkbenchReadiness> GetReadinessAsync(string workbenchId, CancellationToken ct = default)
-    {
-        try
-        {
-            var h = await JsonAsync<WorkbenchHead>(HttpMethod.Get, $"{Wb(workbenchId)}/head", ct: ct).ConfigureAwait(false);
-            if (h.Busy) return new WorkbenchReadiness(workbenchId, "settling", h.Branch, h.Revision, h.Head);
-            if (!string.IsNullOrEmpty(h.Revision)) return new WorkbenchReadiness(workbenchId, "settled", h.Branch, h.Revision, h.Head);
-            // Production's head is only {branch, head}: the validated revision is on the workbench itself
-            // (validatedRevision, and per branch). Without one yet, it's still settling.
-            var wb = await GetWorkbenchAsync(workbenchId, ct).ConfigureAwait(false);
-            var validated = wb.ValidatedRevisionOf(h.Branch);
-            return !string.IsNullOrEmpty(validated)
-                ? new WorkbenchReadiness(workbenchId, "settled", h.Branch, validated, h.Head)
-                : new WorkbenchReadiness(workbenchId, string.IsNullOrEmpty(h.Head) ? "unknown" : "settling", h.Branch, null, h.Head);
-        }
-        catch (PipelineApiException e) when (e is { Status: 404, Code: "54" })
-        {
-            return await JsonAsync<WorkbenchReadiness>(HttpMethod.Get, $"{Wb(workbenchId)}/readiness", ct: ct).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Wait until the workbench has settled (at <paramref name="revision"/>, if given) and
-    /// return the settled revision. Fails fast when validation fails: a failed validation
-    /// never settles.
-    /// </summary>
-    public async Task<string> WaitUntilSettledAsync(string workbenchId, string? revision = null,
-        TimeSpan? budget = null, IProgress<string>? progress = null, CancellationToken ct = default)
-    {
-        var deadline = DateTime.UtcNow + (budget ?? TimeSpan.FromMinutes(15));
-        string? shown = null;
-        using var _ = Polling();
-        while (true)
-        {
-            var r = await GetReadinessAsync(workbenchId, ct).ConfigureAwait(false);
-            if (r.IsSettled && r.SettledRevision is { } settled && (revision is null || settled == revision))
-                return settled;
-            if (r.Readiness == "gone")
-                throw new InvalidOperationException("the project service no longer has this workbench (readiness: gone)");
-
-            var wb = await GetWorkbenchAsync(workbenchId, ct).ConfigureAwait(false);
-            var v = wb.Validation;
-            var state = $"readiness {r.Readiness}, head {r.Head}, validation {v?.Status}";
-            if (state != shown) progress?.Report(state);
-            shown = state;
-            if (v?.Status == "failed")
-                throw new ValidationFailedException(v.Error);
-            if (DateTime.UtcNow > deadline)
-                throw new TimeoutException($"workbench didn't settle within {(budget ?? TimeSpan.FromMinutes(15)).TotalMinutes:0} min ({state})");
-            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-        }
-    }
-
-    // ── environments ────────────────────────────────────────────────────────
-
-    // Since October 2026 environments are project-level (…/environments) and bind a build profile
-    // (…/profiles, one per build target) to a workbench; until then they were per workbench
-    // (…/workbenches/{wb}/environments {platform}). The new routes are tried first.
-
-    /// <summary>Platform names this client uses (Windows64…) and the profiles' build targets (win64…).</summary>
-    static readonly (string Platform, string BuildTarget)[] Platforms =
-    [
-        ("Windows64", "win64"), ("Linux64", "linux64"), ("MacOS64", "osxuniversal"),
-        ("iOS", "ios"), ("Android", "android"), ("WebGL", "webgl"),
-    ];
-
-    static string BuildTargetFor(string platform) =>
-        Platforms.FirstOrDefault(p => p.Platform.Equals(platform, StringComparison.OrdinalIgnoreCase)).BuildTarget
-        ?? platform.ToLowerInvariant();
-
-    static string? PlatformFor(string? buildTarget) =>
-        buildTarget is null ? null
-            : Platforms.FirstOrDefault(p => p.BuildTarget.Equals(buildTarget, StringComparison.OrdinalIgnoreCase)).Platform ?? buildTarget;
-
-    public async Task<IReadOnlyList<BuildProfileInfo>> ListProfilesAsync(CancellationToken ct = default)
-    {
-        var list = await JsonAsync<ProfileList>(HttpMethod.Get, $"{clientBase}/profiles", ct: ct).ConfigureAwait(false);
-        return list.Profiles ?? list.Items ?? [];
-    }
-
-    /// <summary>
-    /// Environments of this workbench, with their platform. (The list can include other
-    /// workbenches' environments, so filter.)
-    /// </summary>
-    public async Task<IReadOnlyList<PipelineEnvironment>> ListEnvironmentsAsync(string workbenchId,
-        CancellationToken ct = default)
-    {
-        try
-        {
-            var list = await JsonAsync<EnvironmentList>(HttpMethod.Get, $"{clientBase}/environments", ct: ct).ConfigureAwait(false);
-            var envs = (list.Environments ?? list.Items ?? []).Where(e => e.WorkbenchId == workbenchId).ToList();
-            if (envs.Count == 0 || envs.All(e => e.Platform is not null)) return envs;
-            var profiles = (await ListProfilesAsync(ct).ConfigureAwait(false)).ToDictionary(p => p.ProfileId, p => p);
-            return envs.Select(e => e.Platform is not null ? e : e with
-            {
-                Platform = e.ProfileId is { } id && profiles.TryGetValue(id, out var p) ? PlatformFor(p.BuildTarget) : null,
-            }).ToList();
-        }
-        catch (PipelineApiException e) when (e is { Status: 404, Code: "54" })
-        {
-            var page = await JsonAsync<Page<PipelineEnvironment>>(HttpMethod.Get, $"{Wb(workbenchId)}/environments", ct: ct)
-                .ConfigureAwait(false);
-            return page.Items.Where(x => x.WorkbenchId == workbenchId).ToList();
-        }
-    }
-
-    /// <summary>An environment for <paramref name="platform"/> (Windows64…), creating its build profile if needed.</summary>
-    public async Task<PipelineEnvironment> CreateEnvironmentAsync(string workbenchId, string platform,
-        CancellationToken ct = default)
-    {
-        IReadOnlyList<BuildProfileInfo> profiles;
-        try { profiles = await ListProfilesAsync(ct).ConfigureAwait(false); }
-        catch (PipelineApiException e) when (e is { Status: 404, Code: "54" })
-        {
-            return await JsonAsync<PipelineEnvironment>(HttpMethod.Post, $"{Wb(workbenchId)}/environments", new { platform }, ct: ct)
-                .ConfigureAwait(false);
-        }
-
-        var buildTarget = BuildTargetFor(platform);
-        var profile = profiles.FirstOrDefault(p => string.Equals(p.BuildTarget, buildTarget, StringComparison.OrdinalIgnoreCase))
-                      ?? await JsonAsync<BuildProfileInfo>(HttpMethod.Post, $"{clientBase}/profiles",
-                          new { name = $"explorer-{buildTarget}", buildTarget }, ct: ct).ConfigureAwait(false);
-        // The project-level create requires "platform" (400 "not well formed: Platform" without it). Its
-        // spelling isn't documented: try the platform name (Windows64, as the per-workbench route took),
-        // then the profile's build target (win64). The ids go under both spellings seen so far.
-        PipelineEnvironment? env = null;
-        PipelineApiException? rejected = null;
-        foreach (var value in new[] { platform, buildTarget }.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            try
-            {
-                env = await JsonAsync<PipelineEnvironment>(HttpMethod.Post, $"{clientBase}/environments", new
-                {
-                    platform = value,
-                    workbenchId,
-                    workbenchGuid = workbenchId,
-                    profileId = profile.ProfileId,
-                    profileGuid = profile.ProfileId,
-                    name = $"explorer-{buildTarget}-{workbenchId[..8]}",
-                }, ct: ct).ConfigureAwait(false);
-                break;
-            }
-            catch (PipelineApiException e) when (e.Status == 400)
-            {
-                rejected = e;
-            }
-        }
-        // Since November 2026 every new workbench comes with a Linux64-{name} environment: a create for
-        // Linux64 then answers 200 with that one instead of 201. Both are a success.
-        if (env is null) throw rejected!;
-        return env with { Platform = env.Platform ?? platform, WorkbenchId = env.WorkbenchId ?? workbenchId };
-    }
-
-    // ── reads (all pinned to a revision) ────────────────────────────────────
-
-    string Rev(string workbenchId, string revision) => $"{Wb(workbenchId)}/revisions/{Uri.EscapeDataString(revision)}";
-
-    /// <summary>One level of a folder.</summary>
-    public async Task<FileTree> GetFileTreeAsync(string workbenchId, string revision, string folder,
-        CancellationToken ct = default)
-    {
-        var tree = await JsonAsync<FileTreeResponse>(HttpMethod.Get,
-            $"{Rev(workbenchId, revision)}/file-tree/{Segment(folder)}", ct: ct).ConfigureAwait(false);
-        var entries = (tree.Entries ?? []).Select(e => new FileTreeEntry(e.Path,
-            e.IsFolder ?? string.Equals(e.Type, "folder", StringComparison.OrdinalIgnoreCase), e.Kind)).ToList();
-        return new FileTree(entries, tree.Revision);
-    }
-
-    /// <summary>
-    /// Every asset the revision's asset database holds (what the Editor imported,
-    /// resolved packages included), following the cursor to the last page.
-    /// The server caps pages at 500 rows; ~6,000 rows take ~25 s.
-    /// </summary>
-    public async Task<IReadOnlyList<ManifestEntry>> ListManifestAsync(string workbenchId, string revision,
-        IProgress<int>? rows = null, CancellationToken ct = default)
-    {
-        var all = new List<ManifestEntry>();
+        var all = new List<WorkbenchSummary>();
         string? cursor = null;
         do
         {
-            var url = $"{Rev(workbenchId, revision)}/manifest?limit=1000" +
-                      (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
-            var page = JsonSerializer.Deserialize<ManifestPage>(
-                EnsureOk("GET", url, await ReadAsync(HttpMethod.Get, url, null, "application/json", null, ct)
-                    .ConfigureAwait(false)), Json)!;
-            all.AddRange(page.Items);
-            rows?.Report(all.Count);
+            var url = $"{clientBase}/workbenches?limit=100" + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
+            var a = await SendFullAsync(HttpMethod.Get, url, null, null, "application/json", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+            if (a.Status is < 200 or >= 300) throw Failure("GET", url, a.Status, a.Body);
+            var page = JsonSerializer.Deserialize<WorkbenchListing>(a.Body, Json)!;
+            all.AddRange(page.Workbenches ?? []);
             cursor = string.IsNullOrEmpty(page.NextCursor) ? null : page.NextCursor;
         } while (cursor is not null);
+        foreach (var s in all)
+            if (s.WorkbenchId is { } id) summaries[id] = s;
         return all;
     }
 
-    /// <summary>Server-side search by name; an empty query lists every asset (Assets/ and Packages/).</summary>
-    public async Task<IReadOnlyList<SearchHit>> SearchAsync(string workbenchId, string revision, string query,
-        CancellationToken ct = default) =>
-        (await JsonAsync<SearchPage>(HttpMethod.Get,
-            $"{Rev(workbenchId, revision)}/asset-search?q={Uri.EscapeDataString(query)}",
-            timeout: TimeSpan.FromSeconds(120), ct: ct).ConfigureAwait(false)) is var page && (page.Items ?? page.Results) is { } hits ? hits : [];
+    /// <summary>The caller's workbenches (a service account sees only the ones it created).</summary>
+    public async Task<IReadOnlyList<Workbench>> ListWorkbenchesAsync(CancellationToken ct = default) =>
+        (await ListWorkbenchSummariesAsync(ct).ConfigureAwait(false))
+        .Where(s => s.WorkbenchId is not null)
+        .Select(s => new Workbench(s.WorkbenchId!, s.Name, s.Owner, s.UpstreamBranch, s.Type, s.UpstreamRepository,
+            s.UpstreamRevision, s.CreatedAt, null, null,
+            new WorkbenchValidation(s.HeadReady ? "validated" : s.Ready ? "in_progress" : "starting", null, null), s.HeadReady)
+        {
+            UpstreamBranch = s.UpstreamBranch, ProjectDirectory = s.ProjectDirectory, VcsConnectionId = s.VcsConnectionId,
+            State = s.Ready ? "ready" : "starting", LastActivityAt = s.LastActivityAt,
+        })
+        .ToList();
 
-    public async Task<string?> ResolveGuidAsync(string workbenchId, string revision, string path,
+    /// <summary>One workbench and its state. A 202 (the project service is starting) is waited out.</summary>
+    public async Task<Workbench> GetWorkbenchAsync(string workbenchId, CancellationToken ct = default)
+    {
+        var d = await ReadJsonAsync<WorkbenchDetails>(HttpMethod.Get, Wb(workbenchId), ct: ct, budget: TimeSpan.FromMinutes(6)).ConfigureAwait(false);
+        if (!summaries.ContainsKey(workbenchId))
+            try { await ListWorkbenchSummariesAsync(ct).ConfigureAwait(false); } catch (PipelineApiException) { /* branch stays unknown */ }
+        var s = summaries.GetValueOrDefault(workbenchId);
+        return FromDetails(d, workbenchId, s);
+    }
+
+    static Workbench FromDetails(WorkbenchDetails d, string workbenchId, WorkbenchSummary? s)
+    {
+        // The page's vocabulary (validation status) from 1.0's processing outcome.
+        var outcome = d.Processing?.Outcome;
+        var status = d.State != "ready" ? "starting"
+            : outcome switch { "succeeded" => "validated", "failed" => "failed", "running" => "in_progress", _ => outcome };
+        var error = d.Processing?.Error is { } p
+            ? new ValidationError(p.Code ?? p.Category, p.Detail ?? p.Title, p.Cause?.Code, p.Cause?.Body?.ToJsonString()) : null;
+        return new Workbench(string.IsNullOrEmpty(d.WorkbenchId) ? workbenchId : d.WorkbenchId, d.Name ?? s?.Name, s?.Owner,
+            s?.UpstreamBranch, d.Type, d.UpstreamRepository, d.UpstreamRevision, s?.CreatedAt, null, null,
+            new WorkbenchValidation(status, error, null), outcome == "succeeded", null, d.EditorVersion)
+        {
+            UpstreamBranch = s?.UpstreamBranch, ProjectDirectory = d.ProjectDirectory, VcsConnectionId = d.VcsConnectionId,
+            State = d.State, LastAction = d.LastAction, LastActivityAt = s?.LastActivityAt,
+        };
+    }
+
+    /// <summary>
+    /// A git workbench on <paramref name="branch"/>. Sent with one Idempotency-Key, again after each
+    /// <c>202</c> without a body (the project service was starting and nothing was created).
+    /// </summary>
+    /// <remarks>
+    /// With <paramref name="vcsConnectionId"/>, Pipeline reaches the repo through that connection, which is what
+    /// lets it publish back; without one it clones the public URL, read-only.
+    /// </remarks>
+    public async Task<Workbench> CreateWorkbenchAsync(string repositoryUrl, string branch, string? name = null, CancellationToken ct = default,
+        string? vcsConnectionId = null, string? projectDirectory = null, string? editorVersion = null)
+    {
+        var body = new JsonObject { ["type"] = "git", ["branch"] = branch, ["repo"] = repositoryUrl };
+        if (!string.IsNullOrWhiteSpace(name)) body["name"] = name.Trim();
+        if (!string.IsNullOrWhiteSpace(vcsConnectionId)) body["vcsConnectionId"] = vcsConnectionId.Trim();
+        if (!string.IsNullOrWhiteSpace(projectDirectory)) body["projectDirectory"] = projectDirectory.Trim().Trim('/');
+        if (!string.IsNullOrWhiteSpace(editorVersion)) body["editorVersion"] = editorVersion.Trim();
+        var url = $"{clientBase}/workbenches";
+        var a = await ReadAsync(HttpMethod.Post, url, body, "application/json", null, ct, TimeSpan.FromMinutes(10),
+            Idempotent(Guid.NewGuid().ToString())).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300 || a.Body.Length == 0)
+            throw a.Status == 202
+                ? new PipelineApiException("POST", ShortPath(url), 202, "not_ready", "the project service is still starting; create the workbench again in a minute", null, false)
+                : Failure("POST", url, a.Status, a.Body);
+        var d = JsonSerializer.Deserialize<WorkbenchDetails>(a.Body, Json)!;
+        var created = FromDetails(d, d.WorkbenchId, null);
+        return created with { BranchName = branch, UpstreamBranch = branch };
+    }
+
+    /// <summary>Delete a workbench (unpublished changes are lost). A 202 (project service starting) is waited out.</summary>
+    public async Task DeleteWorkbenchAsync(string workbenchId, CancellationToken ct = default)
+    {
+        var url = Wb(workbenchId);
+        var a = await ReadAsync(HttpMethod.Delete, url, null, "application/json", null, ct, TimeSpan.FromMinutes(6)).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300 || a.Status == 202) throw Failure("DELETE", url, a.Status, a.Body);
+        summaries.TryRemove(workbenchId, out _);
+    }
+
+    /// <summary>The workbench's revisions, newest first, with its head and validated revision.</summary>
+    public Task<RevisionList> ListRevisionsAsync(string workbenchId, int limit = 20, CancellationToken ct = default) =>
+        ReadJsonAsync<RevisionList>(HttpMethod.Get, $"{Wb(workbenchId)}/revisions?limit={limit}", ct: ct, budget: TimeSpan.FromMinutes(2));
+
+    /// <summary>
+    /// Where the workbench stands, in the page's terms: settled (with the revision reads can use) or settling,
+    /// from its revisions: the head, the validated revision and the head's state.
+    /// </summary>
+    public async Task<WorkbenchReadiness> GetReadinessAsync(string workbenchId, CancellationToken ct = default)
+    {
+        var a = await SendFullAsync(HttpMethod.Get, $"{Wb(workbenchId)}/revisions?limit=1", null, null, "application/json",
+            TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        if (a.Status == 202) return new WorkbenchReadiness(workbenchId, "settling", null, null, null);   // project service starting
+        if (a.Status is < 200 or >= 300) throw Failure("GET", $"{Wb(workbenchId)}/revisions", a.Status, a.Body);
+        var list = JsonSerializer.Deserialize<RevisionList>(a.Body, Json)!;
+        var branch = summaries.GetValueOrDefault(workbenchId)?.UpstreamBranch;
+        var headState = list.Revisions?.FirstOrDefault(r => r.Revision == list.Head)?.State;
+        var validated = list.ValidatedRevision;
+        if (headState == "pending" || string.IsNullOrEmpty(validated))
+            return new WorkbenchReadiness(workbenchId, string.IsNullOrEmpty(list.Head) ? "unknown" : "settling", branch, validated, list.Head);
+        return new WorkbenchReadiness(workbenchId, "settled", branch, validated, list.Head);
+    }
+
+    /// <summary>One revision's validation, with import diagnostics.</summary>
+    public Task<JsonObject> GetRevisionValidationAsync(string workbenchId, string revision, CancellationToken ct = default) =>
+        ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{Wb(workbenchId)}/revisions/{Uri.EscapeDataString(revision)}/validation", ct: ct, budget: TimeSpan.FromMinutes(2));
+
+    // ── environments ────────────────────────────────────────────────────────
+    // 1.0 manages one web environment per workbench itself: imports and archives are always WebGL. The page
+    // still shows an environment picker, so it gets that one.
+
+    public const string WebEnvironmentId = "webgl";
+
+    static readonly PipelineEnvironment WebEnvironment = new(WebEnvironmentId, "WebGL", null, null, "WebGL (managed by the API)");
+
+    public Task<IReadOnlyList<PipelineEnvironment>> ListEnvironmentsAsync(string workbenchId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<PipelineEnvironment>>([WebEnvironment with { WorkbenchId = workbenchId }]);
+
+    public Task<PipelineEnvironment> CreateEnvironmentAsync(string workbenchId, string platform, CancellationToken ct = default) =>
+        string.Equals(platform, "WebGL", StringComparison.OrdinalIgnoreCase)
+            ? Task.FromResult(WebEnvironment with { WorkbenchId = workbenchId })
+            : throw new PipelineApiException("POST", "environments", 400, "platform_unsupported",
+                $"the Asset Pipeline API 1.0 imports for WebGL only; there are no {platform} environments", null, false);
+
+    // ── reads ───────────────────────────────────────────────────────────────
+
+    string Rev(string workbenchId, string revision) => $"{Wb(workbenchId)}/revisions/{Uri.EscapeDataString(revision)}";
+
+    /// <summary>
+    /// Every page of a folder listing or a search (GET …/assets). With a revision the project service no
+    /// longer holds a snapshot of (409 revision_superseded, snapshot_unavailable…), the newest one is listed instead.
+    /// </summary>
+    async Task<(List<AssetEntry> Items, string? Revision)> ListAssetsAsync(string workbenchId, string? revision, string query,
+        int max, CancellationToken ct)
+    {
+        var all = new List<AssetEntry>();
+        string? cursor = null, listed = null;
+        var rev = revision;
+        do
+        {
+            var url = $"{Wb(workbenchId)}/assets?limit=2000{query}" + (rev is null ? "" : "&revision=" + Uri.EscapeDataString(rev))
+                      + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
+            var a = await ReadAsync(HttpMethod.Get, url, null, "application/json", null, ct, TimeSpan.FromMinutes(6)).ConfigureAwait(false);
+            if (a.Status == 409 && rev is not null && cursor is null)
+            {
+                rev = null;   // ask for the newest processed revision instead
+                continue;
+            }
+            if (a.Status is < 200 or >= 300 || a.Status == 202)
+                throw a.Status == 202
+                    ? new PipelineApiException("GET", ShortPath(url), 202, "not_ready", "the revision isn't processed yet", null, false)
+                    : Failure("GET", url, a.Status, a.Body);
+            var page = JsonSerializer.Deserialize<AssetListPage>(a.Body, Json)!;
+            listed ??= page.WorkbenchVersion;
+            all.AddRange(page.Results ?? []);
+            cursor = string.IsNullOrEmpty(page.NextCursor) ? null : page.NextCursor;
+        } while (cursor is not null && all.Count < max);
+        return (all, listed);
+    }
+
+    /// <summary>One level of a folder (empty or "/" for the root, which leaves Packages out).</summary>
+    public async Task<FileTree> GetFileTreeAsync(string workbenchId, string revision, string folder,
+        CancellationToken ct = default)
+    {
+        var path = folder.Trim('/');
+        var (items, listed) = await ListAssetsAsync(workbenchId, revision,
+            path.Length == 0 ? "" : "&path=" + Uri.EscapeDataString(path), int.MaxValue, ct).ConfigureAwait(false);
+        var entries = items.Where(e => e.Path is not null)
+            .Select(e => new FileTreeEntry("/" + e.Path!.TrimStart('/'), e.Type == "folder", e.Type)).ToList();
+        return new FileTree(entries, listed ?? revision);
+    }
+
+    /// <summary>Search by file name (extension included) under <paramref name="folder"/>; an empty query lists every asset.</summary>
+    public async Task<IReadOnlyList<SearchHit>> SearchAsync(string workbenchId, string revision, string query,
+        CancellationToken ct = default, string? folder = null)
+    {
+        var q = $"&q={Uri.EscapeDataString(query)}&match=filename" + (string.IsNullOrEmpty(folder) ? "" : "&path=" + Uri.EscapeDataString(folder.Trim('/')));
+        var (items, _) = await ListAssetsAsync(workbenchId, revision, q, 20_000, ct).ConfigureAwait(false);
+        return items.Where(e => e.Path is not null)
+            .Select(e => new SearchHit("/" + e.Path!.TrimStart('/'), e.Guid, e.Name, e.Type == "folder", e.Type)).ToList();
+    }
+
+    /// <summary>Paths to GUIDs at a revision (up to 500 per request). A path the revision lacks maps to null.</summary>
+    public async Task<IReadOnlyList<string?>> ResolveGuidsAsync(string workbenchId, string revision, IReadOnlyList<string> paths,
         IProgress<string>? progress = null, CancellationToken ct = default)
     {
         var url = $"{Rev(workbenchId, revision)}/asset-guid";
-        // The body field was "keys" until October 2026, now "paths" (required). Send both while either may be served.
-        var paths = new[] { path };
-        var body = EnsureOk("POST", url, await ReadAsync(HttpMethod.Post, url, new { paths, keys = paths },
-            "application/json", progress, ct).ConfigureAwait(false));
-        var results = JsonSerializer.Deserialize<GuidResults>(body, Json);
-        return results?.Results?.FirstOrDefault()?.AssetGuid;
+        var found = new List<string?>();
+        foreach (var chunk in paths.Chunk(500))
+        {
+            var batch = await ReadJsonAsync<GuidResults>(HttpMethod.Post, url,
+                new { paths = chunk.Select(p => "/" + p.TrimStart('/')).ToArray() }, ct, progress).ConfigureAwait(false);
+            var results = batch.Results ?? [];
+            for (var i = 0; i < chunk.Length; i++) found.Add(i < results.Count ? results[i].AssetGuid : null);
+        }
+        return found;
     }
 
-    public Task<AssetInfo> GetAssetAsync(string workbenchId, string revision, string guid,
-        CancellationToken ct = default) =>
-        JsonAsync<AssetInfo>(HttpMethod.Get, $"{Rev(workbenchId, revision)}/assets/{guid}", ct: ct);
+    public async Task<string?> ResolveGuidAsync(string workbenchId, string revision, string path,
+        IProgress<string>? progress = null, CancellationToken ct = default) =>
+        (await ResolveGuidsAsync(workbenchId, revision, [path], progress, ct).ConfigureAwait(false))[0];
 
-    /// <summary>A file's bytes by path.</summary>
-    public async Task<byte[]> GetFileAsync(string workbenchId, string revision, string path,
-        IProgress<string>? progress = null, CancellationToken ct = default)
+    /// <summary>An asset's facts (path, hashes, size) at a revision.</summary>
+    public async Task<AssetInfo> GetAssetAsync(string workbenchId, string revision, string guid,
+        CancellationToken ct = default)
     {
-        var url = $"{Rev(workbenchId, revision)}/files/{Segment(path)}";
-        return EnsureOk("GET", url, await ReadAsync(HttpMethod.Get, url, null, "*/*", progress, ct).ConfigureAwait(false));
+        var url = $"{Rev(workbenchId, revision)}/assets";
+        var batch = await ReadJsonAsync<AssetBatch>(HttpMethod.Post, url, new { guids = new[] { guid } }, ct).ConfigureAwait(false);
+        var r = batch.Results?.FirstOrDefault();
+        if (r?.Asset is not { } a)
+            throw new PipelineApiException("POST", ShortPath(url), 404, r?.Error?.Code ?? "not_found",
+                r?.Error?.Detail ?? $"revision {revision} has no asset {guid}", null, false);
+        return new AssetInfo("/" + (a.Path ?? "").TrimStart('/'), a.Guid ?? guid, a.Name, a.Type == "folder", a.FileHash, a.MetafileHash,
+            a.FileSize, revision, a.Timestamp);
     }
 
-    /// <summary>The asset's .meta (YAML bytes).</summary>
-    public async Task<byte[]> GetMetaAsync(string workbenchId, string revision, string guid,
-        IProgress<string>? progress = null, CancellationToken ct = default)
-    {
-        var url = $"{Rev(workbenchId, revision)}/assets/{guid}/meta";
-        return EnsureOk("GET", url, await ReadAsync(HttpMethod.Get, url, null, "*/*", progress, ct).ConfigureAwait(false));
-    }
+    /// <summary>A file's bytes by path, at the newest processed revision (1.0 reads files at no other).</summary>
+    public Task<byte[]> GetFileAsync(string workbenchId, string revision, string path,
+        IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ReadBytesAsync($"{Wb(workbenchId)}/files/{Segment(path)}", progress, ct);
+
+    /// <summary>An asset's source file by GUID, at the newest processed revision.</summary>
+    public Task<byte[]> GetSourceAsync(string workbenchId, string guid, IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ReadBytesAsync($"{Wb(workbenchId)}/assets/{guid}/source", progress, ct);
+
+    /// <summary>The asset's .meta (YAML bytes), at the newest processed revision.</summary>
+    public Task<byte[]> GetMetaAsync(string workbenchId, string revision, string guid,
+        IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ReadBytesAsync($"{Wb(workbenchId)}/assets/{guid}/meta", progress, ct);
+
+    /// <summary>The assets an asset refers to directly (from its YAML and .meta).</summary>
+    public Task<JsonObject> GetReferencesAsync(string workbenchId, string guid, CancellationToken ct = default) =>
+        ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{Wb(workbenchId)}/assets/{guid}/references", ct: ct);
 
     /// <summary>
-    /// A preview PNG, or null if the asset type doesn't render (scenes, scripts…).
-    /// The trigger answers 200 + image (cache hit) or 202 + jobId; after the job,
-    /// collect with allowAsync=false. A cold render takes about two minutes.
+    /// A 2D image of the asset (PNG, JPEG…), or null when it has none (a prefab's small thumbnail: 409
+    /// no_preview). <paramref name="size"/> large is made by com.unity.pipeline's preview importer; small is
+    /// the Editor's thumbnail. The environment id is kept for the page's routes and not sent.
     /// </summary>
     public async Task<byte[]?> GetPreviewAsync(string workbenchId, string environmentId, string revision,
-        string guid, IProgress<string>? progress = null, CancellationToken ct = default)
+        string guid, IProgress<string>? progress = null, CancellationToken ct = default, string size = "large")
     {
-        // Since October 2026: GET …/environments/{env}/revisions/{rev}/previews/{guid} (project-level
-        // environment), which answers 202 until the render is done. The POST trigger below is the old route.
-        var url = $"{EnvRev(workbenchId, environmentId, revision)}/previews/{guid}";
-        var (code, bytes) = await ReadAsync(HttpMethod.Get, url, null, "image/*, application/json", progress, ct)
-            .ConfigureAwait(false);
-        if (code == 200 && IsPng(bytes)) return bytes;
-        if (code == 202) return null;   // no image for this asset type (or still rendering after 10 min)
-        if (code == 422 && ErrorCode(bytes) == "no_preview") return null;   // since November 2026, e.g. a prefab
-        if (!IsNoRoute(code, bytes)) throw PipelineApiException.FromResponse("GET", ShortPath(url), code, bytes);
-
-        var baseUrl = $"{Wb(workbenchId)}/environments/{environmentId}/revisions/{Uri.EscapeDataString(revision)}/previews";
-        var (status, body) = await SendAsync(HttpMethod.Post, baseUrl, new { assetGuid = guid }, null,
-            "image/*, application/json", TimeSpan.FromSeconds(120), ct).ConfigureAwait(false);
-        if (status == 202 && TryJobId(body) is { } job)
-        {
-            await WaitForJobAsync(job, TimeSpan.FromMinutes(10), progress, ct).ConfigureAwait(false);
-            (status, body) = await SendAsync(HttpMethod.Get, $"{baseUrl}/{guid}?allowAsync=false", null, null,
-                "image/*", TimeSpan.FromSeconds(120), ct).ConfigureAwait(false);
-        }
-        if (status == 200 && IsPng(body)) return body;
-        if (status == 202) return null;   // no image for this asset type
-        throw PipelineApiException.FromResponse("GET", ShortPath(baseUrl), status, body);
+        var url = $"{Wb(workbenchId)}/assets/{guid}/thumbnail?size={size}";
+        var a = await ReadAsync(HttpMethod.Get, url, null, "image/*, application/octet-stream, application/json", progress, ct).ConfigureAwait(false);
+        if (a.Status == 200 && a.Body.Length > 0) return a.Body;
+        if (a.Status == 202) return null;   // still rendering after the budget
+        var failure = Failure("GET", url, a.Status, a.Body);
+        if (failure.CauseCode == "no_preview" || failure.Code == "no_preview") return null;
+        // A large image the preview importer couldn't make: the Editor's own thumbnail may still exist.
+        if (size == "large" && a.Status is 409 or 422 or 500)
+            return await GetPreviewAsync(workbenchId, environmentId, revision, guid, progress, ct, "small").ConfigureAwait(false);
+        throw failure;
     }
 
-    // ── imports (an importer's content files, per environment) ──────────────
+    /// <summary>A binary glTF model (GLB) of the asset.</summary>
+    public Task<byte[]> GetPreview3dAsync(string workbenchId, string guid, IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ReadBytesAsync($"{Wb(workbenchId)}/assets/{guid}/preview-3d", progress, ct);
 
-    // Environments are project-level since October 2026 (until then …/workbenches/{wb}/environments/…).
-    // The workbench id stays in the signatures: the environment is bound to it.
-    string EnvRev(string workbenchId, string environmentId, string revision) =>
-        $"{clientBase}/environments/{environmentId}/revisions/{Uri.EscapeDataString(revision)}";
+    // ── imports and content archives (WebGL, the asset's own importer) ──────
+
+    static string GuidOf(string address)
+    {
+        // G:{guid}, or T:{guid}+{importer type} as the page still writes them.
+        var rest = address.Length > 2 && address[1] == ':' ? address[2..] : address;
+        var plus = rest.IndexOf('+');
+        return plus < 0 ? rest : rest[..plus];
+    }
 
     /// <summary>
-    /// Import one address in an environment and return its slot: the import manifest
-    /// (which names the artifacts) or a per-slot error such as <c>import_not_found</c>.
-    /// Addresses: <c>G:{guid}</c> is the primary import result, <c>T:{guid}+{importer type}</c>
-    /// one importer's. The first requests after a cold start can answer
-    /// <c>409 revision_not_validated</c> for minutes; re-issue them.
+    /// The import manifest of the asset in <paramref name="address"/> (its result and artifact names), at the
+    /// newest processed revision, in the WebGL environment the API manages. 1.0 imports with the asset's own
+    /// importer: a T: address naming another importer is refused.
     /// </summary>
     public async Task<ImportSlot> RequestImportAsync(string workbenchId, string environmentId, string revision,
         string address, IProgress<string>? progress = null, CancellationToken ct = default)
     {
-        var url = $"{EnvRev(workbenchId, environmentId, revision)}/imports";
-        // The body field was "addresses" until October 2026, now "importAddresses" (required). Send both.
-        var addresses = new[] { address };
-        var body = EnsureOk("POST", url, await ReadAsync(HttpMethod.Post, url, new { importAddresses = addresses, addresses },
-            "application/json", progress, ct).ConfigureAwait(false));
-        var text = System.Text.Encoding.UTF8.GetString(body);
-        return JsonSerializer.Deserialize<ImportResults>(body, Json)?.Results?.FirstOrDefault()
-               ?? throw new PipelineApiException("POST", ShortPath(url), 200, null,
-                   $"no result slot in the answer: {text[..Math.Min(300, text.Length)]}", null, false);
+        if (address.StartsWith("T:", StringComparison.Ordinal) && address.Contains('+'))
+            return new ImportSlot(null, new BatchItemError("importer_not_selectable",
+                "The Asset Pipeline API 1.0 imports with the asset's own importer only (G:). A content archive comes from \"Preview in player\"."));
+        var url = $"{Wb(workbenchId)}/assets/{GuidOf(address)}/import";
+        var a = await ReadAsync(HttpMethod.Get, url, null, "application/json", progress, ct).ConfigureAwait(false);
+        if (a.Status is >= 200 and < 300 && a.Status != 202)
+            return new ImportSlot(JsonDocument.Parse(a.Body).RootElement.Clone(), null);
+        var failure = a.Status == 202
+            ? new PipelineApiException("GET", ShortPath(url), 202, "not_ready", "the import is still running", null, false)
+            : Failure("GET", url, a.Status, a.Body);
+        return new ImportSlot(null, new BatchItemError(failure.CauseCode ?? failure.Code ?? $"http_{a.Status}", failure.Detail ?? failure.Message));
     }
 
-    /// <summary>One artifact of an import, by the name its manifest lists.</summary>
-    public async Task<byte[]> GetImportArtifactAsync(string workbenchId, string environmentId, string revision,
-        string address, string name, IProgress<string>? progress = null, CancellationToken ct = default)
-    {
-        // The main import result's artifact has an empty name, which can't be a path segment: name it in
-        // the query string instead (?artifactName=), as Project Service serves it. Named artifacts use the
-        // path form, falling back to the query form when the path has no route.
-        var import = $"{EnvRev(workbenchId, environmentId, revision)}/imports/{Segment(address)}";
-        var byQuery = $"{import}?artifactName={Uri.EscapeDataString(name)}";
-        if (string.IsNullOrEmpty(name))
-        {
-            // "." names the main artifact. Until November 2026 an empty ?artifactName= answered the import
-            // manifest instead; both now answer the main artifact, and "." works with either.
-            var main = $"{import}?artifactName=.";
-            return EnsureOk("GET", main, await ReadAsync(HttpMethod.Get, main, null, "*/*", progress, ct).ConfigureAwait(false));
-        }
+    /// <summary>One artifact of the asset's import, by the name its manifest lists ("" is the primary one).</summary>
+    public Task<byte[]> GetImportArtifactAsync(string workbenchId, string environmentId, string revision,
+        string address, string name, IProgress<string>? progress = null, CancellationToken ct = default) =>
+        ReadBytesAsync(string.IsNullOrEmpty(name)
+            ? $"{Wb(workbenchId)}/assets/{GuidOf(address)}/import/artifact"
+            : $"{Wb(workbenchId)}/assets/{GuidOf(address)}/import/artifacts/{Uri.EscapeDataString(name)}", progress, ct);
 
-        var byPath = $"{import}/{Segment(name)}";
-        var answer = await ReadAsync(HttpMethod.Get, byPath, null, "*/*", progress, ct).ConfigureAwait(false);
-        if (IsNoRoute(answer.Status, answer.Body))
-            return EnsureOk("GET", byQuery, await ReadAsync(HttpMethod.Get, byQuery, null, "*/*", progress, ct).ConfigureAwait(false));
-        return EnsureOk("GET", byPath, answer);
-    }
+    /// <summary>
+    /// The asset as a Unity content archive (.ca) for WebGL, made by com.unity.pipeline's scene preview
+    /// importer. The first request for an asset can take minutes; the 202s are waited out.
+    /// </summary>
+    public Task<byte[]> GetContentArchiveAsync(string workbenchId, string guid, IProgress<string>? progress = null,
+        CancellationToken ct = default) =>
+        ReadBytesAsync($"{Wb(workbenchId)}/assets/{guid}/content-archive", progress, ct, TimeSpan.FromMinutes(20));
 
     // ── writes ──────────────────────────────────────────────────────────────
-    // Every change becomes a new workbench revision, which the cloud validates
-    // before it can be read. Nothing here pushes to git (that's Publish).
+    // Bytes go up first (…/uploads/{id}); one commit (…/changes) then saves, deletes, moves and makes folders.
+    // Every commit is a new workbench revision, which the project service validates. Nothing here pushes to
+    // git: that's Publish.
 
-    /// <summary>Stage bytes under a content GUID (idempotent for identical bytes).</summary>
-    public async Task<BlobUpload> UploadBlobAsync(string workbenchId, byte[] content, CancellationToken ct = default)
+    const int MaxUploadBytes = 29_360_128;   // 28 MiB per upload
+
+    /// <summary>Upload one file's bytes; the handle goes in a save change.</summary>
+    public async Task<string> UploadAsync(string workbenchId, byte[] content, CancellationToken ct = default)
     {
-        var contentGuid = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(content)).ToLowerInvariant();
-        var url = $"{Wb(workbenchId)}/blobs/{contentGuid}";
-        var body = new ByteArrayContent(content);
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        var (status, bytes) = await SendAsync(HttpMethod.Put, url, null, body, "application/json",
-            TimeSpan.FromMinutes(3), ct).ConfigureAwait(false);
-        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse("PUT", ShortPath(url), status, bytes);
-        return JsonSerializer.Deserialize<BlobUpload>(bytes, Json)!;
+        if (content.Length > MaxUploadBytes)
+            throw new PipelineApiException("PUT", "uploads", 413, "file_too_large", $"{content.Length:N0} bytes: the API takes at most 28 MiB per file", null, false);
+        var url = $"{Wb(workbenchId)}/uploads/{Guid.NewGuid()}";
+        var a = await ReadAsync(HttpMethod.Put, url, null, "application/json", null, ct, TimeSpan.FromMinutes(6),
+            content: () => new ByteArrayContent(content) { Headers = { ContentType = new MediaTypeHeaderValue("application/octet-stream") } },
+            timeout: TimeSpan.FromMinutes(3)).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300 || a.Status == 202) throw Failure("PUT", url, a.Status, a.Body);
+        return JsonSerializer.Deserialize<UploadResult>(a.Body, Json)!.UploadHandle;
     }
 
     /// <summary>
-    /// Stage and commit in one call (the broker owns the transaction). Only saves
-    /// into EXISTING folders and deletes; no folder creation, no renames, no message.
+    /// One commit of <paramref name="changes"/>. Waits out a starting project service (202) and another write in
+    /// progress (409 transaction_exists), then returns the new revision (or the one that already had the changes).
     /// </summary>
-    public Task<CommitResult> CommitBatchAsync(string workbenchId,
-        IEnumerable<(string Path, string UploadHandle)>? stage, IEnumerable<string>? delete, CancellationToken ct = default) =>
-        JsonAsync<CommitResult>(HttpMethod.Post, $"{Wb(workbenchId)}/batch", new
-        {
-            stage = stage?.Select(s => new { path = s.Path, uploadHandle = s.UploadHandle }).ToArray(),
-            delete = delete?.ToArray(),
-        }, TimeSpan.FromMinutes(3), ct);
-
-    /// <summary>One open transaction per workbench; it auto-aborts after an idle timeout.</summary>
-    public async Task<string> OpenTransactionAsync(string workbenchId, string branch, CancellationToken ct = default) =>
-        (await JsonAsync<OpenedTransaction>(HttpMethod.Post, $"{Wb(workbenchId)}/transactions",
-            new { branchName = branch }, ct: ct).ConfigureAwait(false)).TransactionId;
-
-    string Tx(string workbenchId, string tx) => $"{Wb(workbenchId)}/transactions/{tx}";
-
-    public Task StageFilesAsync(string workbenchId, string tx, IEnumerable<(string Path, string UploadHandle)> files,
-        CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Post, $"{Tx(workbenchId, tx)}/assets",
-            files.Select(f => new { path = f.Path, uploadHandle = f.UploadHandle }).ToArray(), ct, TimeSpan.FromMinutes(3));
-
-    /// <summary>Folders must exist before files are staged into them.</summary>
-    public Task CreateFoldersAsync(string workbenchId, string tx, IEnumerable<string> folders, CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Post, $"{Tx(workbenchId, tx)}/assets",
-            new { type = "folders", paths = folders.ToArray() }, ct, TimeSpan.FromMinutes(3));
-
-    /// <summary>
-    /// Rename/move keeping the GUID (the .meta moves with it). Delete + re-upload
-    /// would mint a new GUID and break references. Can take a while on a cold snapshot.
-    /// </summary>
-    public Task StageMovesAsync(string workbenchId, string tx, IEnumerable<(string From, string To)> moves,
-        CancellationToken ct = default) =>
-        NoContentAsync(HttpMethod.Patch, $"{Tx(workbenchId, tx)}/assets",
-            new { type = "move", pathsToMove = moves.Select(m => new[] { m.From, m.To }).ToArray() }, ct, TimeSpan.FromMinutes(5));
-
-    public Task<CommitResult> CommitTransactionAsync(string workbenchId, string tx, string? message,
-        CancellationToken ct = default) =>
-        JsonAsync<CommitResult>(HttpMethod.Patch, Tx(workbenchId, tx),
-            message is null ? new { status = "committed" } : new { status = "committed", message }, TimeSpan.FromMinutes(3), ct);
-
-    public Task AbortTransactionAsync(string workbenchId, string tx) =>
-        NoContentAsync(HttpMethod.Delete, Tx(workbenchId, tx));
-
-    /// <summary>Folders on the way to <paramref name="folder"/> that don't exist at <paramref name="revision"/>, outermost first.</summary>
-    public async Task<IReadOnlyList<string>> MissingFoldersAsync(string workbenchId, string revision, string folder,
+    public async Task<CommitResult> CommitChangesAsync(string workbenchId, IReadOnlyList<object> changes, string? message,
         CancellationToken ct = default)
     {
-        var parts = folder.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var missing = new List<string>();
-        for (var i = 1; i < parts.Length; i++)
+        var url = $"{Wb(workbenchId)}/changes";
+        object body = message is null ? new { changes } : new { message, changes };
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+        while (true)
         {
-            var child = string.Join('/', parts[..(i + 1)]);
-            if (missing.Count > 0) { missing.Add(child); continue; }
-            var tree = await GetFileTreeAsync(workbenchId, revision, string.Join('/', parts[..i]), ct).ConfigureAwait(false);
-            if (!tree.Entries.Any(e => e.IsFolder && e.RelativePath == child)) missing.Add(child);
+            var a = await ReadAsync(HttpMethod.Post, url, body, "application/json", null, ct, TimeSpan.FromMinutes(6),
+                timeout: TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+            if (a.Status is >= 200 and < 300 && a.Status != 202) return JsonSerializer.Deserialize<CommitResult>(a.Body, Json)!;
+            var failure = Failure("POST", url, a.Status, a.Body);
+            if (a.Status == 409 && failure.CauseCode == "transaction_exists" && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(a.RetryAfter ?? TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                continue;
+            }
+            throw failure;
         }
-        return missing;
     }
 
-    /// <summary>
-    /// Add or overwrite files. Uses /batch when every target folder exists, otherwise a
-    /// transaction that creates the missing folders first. Returns the new revision.
-    /// </summary>
+    /// <summary>The folders from <c>Assets/…</c> down to <paramref name="folder"/>, outermost first (a folder that exists changes nothing).</summary>
+    static IEnumerable<string> FoldersDownTo(string folder)
+    {
+        var parts = folder.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 2; i <= parts.Length; i++) yield return string.Join('/', parts[..i]);
+    }
+
+    /// <summary>Add or overwrite files, creating missing folders, in one commit. Returns the new revision.</summary>
     public async Task<string> SaveFilesAsync(string workbenchId, string baseRevision, string branch,
         IReadOnlyList<(string Path, byte[] Content)> files, string? message = null, CancellationToken ct = default)
     {
-        var staged = new List<(string, string)>();
+        var changes = new List<object>();
+        foreach (var folder in files.SelectMany(f => FoldersDownTo(Path.GetDirectoryName(f.Path)!.Replace('\\', '/'))).Distinct())
+            changes.Add(new { type = "folder", path = folder });
         foreach (var (path, content) in files)
-            staged.Add((path, (await UploadBlobAsync(workbenchId, content, ct).ConfigureAwait(false)).UploadHandle));
-
-        var missing = new List<string>();
-        foreach (var folder in files.Select(f => Path.GetDirectoryName(f.Path)!.Replace('\\', '/')).Distinct())
-            foreach (var m in await MissingFoldersAsync(workbenchId, baseRevision, folder, ct).ConfigureAwait(false))
-                if (!missing.Contains(m)) missing.Add(m);
-
-        if (missing.Count == 0 && message is null)
-        {
-            try
-            {
-                return Revision(await CommitBatchAsync(workbenchId, staged, null, ct).ConfigureAwait(false));
-            }
-            catch (PipelineApiException e) when (e is { Status: 404, Code: "54" })
-            {
-                // …/batch has no route since October 2026: commit through a transaction instead.
-            }
-        }
-
-        return await InTransactionAsync(workbenchId, branch, message, async tx =>
-        {
-            if (missing.Count > 0) await CreateFoldersAsync(workbenchId, tx, missing, ct).ConfigureAwait(false);
-            await StageFilesAsync(workbenchId, tx, staged, ct).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
+            changes.Add(new { type = "save", path = path.Trim('/'), uploadHandle = await UploadAsync(workbenchId, content, ct).ConfigureAwait(false) });
+        return Revision(await CommitChangesAsync(workbenchId, changes, message, ct).ConfigureAwait(false));
     }
 
+    /// <summary>Delete files (their .meta goes with them). Returns the new revision.</summary>
+    public async Task<string> DeleteFilesAsync(string workbenchId, IReadOnlyList<string> paths, string? message = null, CancellationToken ct = default) =>
+        Revision(await CommitChangesAsync(workbenchId, paths.Select(p => (object)new { type = "delete", path = p.Trim('/') }).ToList(), message, ct)
+            .ConfigureAwait(false));
+
+    /// <summary>Rename or move one asset, keeping its GUID (the .meta moves with it). Returns the new revision.</summary>
+    public async Task<string> MoveAsync(string workbenchId, string baseRevision, string branch, string from, string to,
+        string? message = null, CancellationToken ct = default)
+    {
+        var changes = FoldersDownTo(Path.GetDirectoryName(to)!.Replace('\\', '/')).Select(f => (object)new { type = "folder", path = f }).ToList();
+        changes.Add(new { type = "move", path = from.Trim('/'), to = to.Trim('/') });
+        return Revision(await CommitChangesAsync(workbenchId, changes, message ?? $"Move {from} to {to}", ct).ConfigureAwait(false));
+    }
+
+    /// <summary>The changes a publish would send (path, kind).</summary>
+    public Task<JsonObject> ListPendingChangesAsync(string workbenchId, CancellationToken ct = default) =>
+        ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{Wb(workbenchId)}/pending-changes?limit=500", ct: ct);
+
     /// <summary>
-    /// Ask the workbench to sync with its upstream git branch: POST …/workbenches/{wb}/syncs (served since
-    /// November 2026, a 404 until then), else PATCH …/workbenches/{wb} {type: "sync"}, as the Scene Preview
-    /// sample did. Returns the answer as text; a 202 with a job is waited for.
+    /// Take in what the upstream branch gained (POST …/pulls). <paramref name="onConflict"/> settles files
+    /// changed on both sides (keepUpstream / keepWorkbench); without it such files refuse the pull (409
+    /// pull_conflict). Returns the answer as text.
     /// </summary>
     public async Task<(int Status, string Body)> SyncWorkbenchAsync(string workbenchId, IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? onConflict = null)
     {
-        var url = $"{Wb(workbenchId)}/syncs";
-        var method = HttpMethod.Post;
-        var (status, body) = await SendAsync(method, url, new { }, null, "application/json",
-            TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
-        if (status is 404 or 405)
-        {
-            (url, method) = (Wb(workbenchId), HttpMethod.Patch);
-            (status, body) = await SendAsync(method, url, new { type = "sync" }, null, "application/json",
-                TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
-        }
-        if (status == 202 && TryJobId(body) is { } job)
-        {
-            await WaitForJobAsync(job, TimeSpan.FromMinutes(15), progress, ct).ConfigureAwait(false);
-            return (status, System.Text.Encoding.UTF8.GetString(body));
-        }
-        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse(method.Method, ShortPath(url), status, body);
-        return (status, System.Text.Encoding.UTF8.GetString(body));
+        var url = $"{Wb(workbenchId)}/pulls";
+        object body = onConflict is null ? new { } : new { onConflict };
+        var a = await ReadAsync(HttpMethod.Post, url, body, "application/json", progress, ct, TimeSpan.FromMinutes(10),
+            Idempotent(Guid.NewGuid().ToString()), timeout: TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+        if (a.Status is < 200 or >= 300) throw Failure("POST", url, a.Status, a.Body);
+        return (a.Status, System.Text.Encoding.UTF8.GetString(a.Body));
     }
 
     /// <summary>
-    /// Publish the workbench's changes to its upstream git branch (POST …/publishes). Synchronous, can take
-    /// minutes; a 202 with a job is waited for. Pushes under a git token configured on Pipeline's side, not
-    /// the caller's. 409 publish_drafted means it landed on a draft branch instead: that's an outcome, not an
-    /// error. The answer's body isn't documented here, so it comes back as text.
+    /// Publish the workbench's changes to its branch (POST …/publishes). When the branch moved on (409
+    /// publish_conflict), publishes on a new branch instead and says "drafted"; waits out a head still being
+    /// validated (publish_gate_closed) and another publish (operation_in_progress).
     /// </summary>
     public async Task<PublishResult> PublishAsync(string workbenchId, string? message = null,
         IProgress<string>? progress = null, CancellationToken ct = default)
     {
         var url = $"{Wb(workbenchId)}/publishes";
-        var (status, body) = await SendAsync(HttpMethod.Post, url, message is null ? new { } : new { message }, null,
-            "application/json", TimeSpan.FromMinutes(15), ct).ConfigureAwait(false);
-        if (status == 202 && TryJobId(body) is { } job)
+        var onBranch = false;
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(15);
+        while (true)
         {
-            progress?.Report($"publishing (job {job[..Math.Min(8, job.Length)]})");
-            var done = await WaitForJobAsync(job, TimeSpan.FromMinutes(15), progress, ct).ConfigureAwait(false);
-            return new PublishResult(done.Shown ?? "done", status, System.Text.Encoding.UTF8.GetString(body));
+            var body = new JsonObject();
+            if (message is not null) body["message"] = message;
+            if (onBranch) body["publishOnBranch"] = true;
+            var a = await ReadAsync(HttpMethod.Post, url, body, "application/json", progress, ct, TimeSpan.FromMinutes(6),
+                timeout: TimeSpan.FromMinutes(15)).ConfigureAwait(false);
+            var text = System.Text.Encoding.UTF8.GetString(a.Body);
+            if (a.Status is >= 200 and < 300 && a.Status != 202) return new PublishResult(onBranch ? "drafted" : "published", a.Status, text);
+            var failure = Failure("POST", url, a.Status, a.Body);
+            if (a.Status == 409 && failure.CauseCode == "publish_conflict" && !onBranch)
+            {
+                progress?.Report("the branch has new changes: publishing on a new branch");
+                onBranch = true;
+                continue;
+            }
+            if (a.Status == 409 && failure.CauseCode is "publish_gate_closed" or "operation_in_progress" && DateTime.UtcNow < deadline)
+            {
+                progress?.Report($"{failure.CauseCode}: waiting");
+                await Task.Delay(a.RetryAfter ?? TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                continue;
+            }
+            throw failure;
         }
-        if (status is >= 200 and < 300)
-            return new PublishResult("published", status, System.Text.Encoding.UTF8.GetString(body));
-        var failure = PipelineApiException.FromResponse("POST", ShortPath(url), status, body);
-        if (status == 409 && failure.Code == "publish_drafted")
-            return new PublishResult("drafted", status, System.Text.Encoding.UTF8.GetString(body));
-        throw failure;
-    }
-
-    /// <summary>Delete files (their .meta goes with them). Returns the new revision.</summary>
-    public async Task<string> DeleteFilesAsync(string workbenchId, IReadOnlyList<string> paths, CancellationToken ct = default) =>
-        Revision(await CommitBatchAsync(workbenchId, null, paths, ct).ConfigureAwait(false));
-
-    /// <summary>Rename or move one asset, keeping its GUID. Returns the new revision.</summary>
-    public async Task<string> MoveAsync(string workbenchId, string baseRevision, string branch, string from, string to,
-        string? message = null, CancellationToken ct = default)
-    {
-        var missing = await MissingFoldersAsync(workbenchId, baseRevision,
-            Path.GetDirectoryName(to)!.Replace('\\', '/'), ct).ConfigureAwait(false);
-        return await InTransactionAsync(workbenchId, branch, message ?? $"Move {from} to {to}", async tx =>
-        {
-            if (missing.Count > 0) await CreateFoldersAsync(workbenchId, tx, missing, ct).ConfigureAwait(false);
-            await StageMovesAsync(workbenchId, tx, [(from, to)], ct).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>Open, stage, commit; abort if staging fails so the workbench isn't left holding a transaction.</summary>
-    async Task<string> InTransactionAsync(string workbenchId, string branch, string? message, Func<string, Task> stage,
-        CancellationToken ct)
-    {
-        var tx = await OpenTransactionAsync(workbenchId, branch, ct).ConfigureAwait(false);
-        try
-        {
-            await stage(tx).ConfigureAwait(false);
-        }
-        catch
-        {
-            try { await AbortTransactionAsync(workbenchId, tx).ConfigureAwait(false); } catch { /* best effort */ }
-            throw;
-        }
-        return Revision(await CommitTransactionAsync(workbenchId, tx, message, ct).ConfigureAwait(false));
     }
 
     static string Revision(CommitResult r) =>
         r.RevisionId ?? throw new InvalidOperationException("the commit answered without a revision");
-
-    static bool IsPng(byte[] b) => b.Length > 8 && b[0] == 0x89 && b[1] == (byte)'P' && b[2] == (byte)'N' && b[3] == (byte)'G';
 }
 
 public sealed class ValidationFailedException(ValidationError? error)

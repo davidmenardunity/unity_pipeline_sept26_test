@@ -218,6 +218,9 @@ MonoBehaviour:
   intensity:
     m_OverrideState: 1
     m_Value: 1
+  transparencyMode:
+    m_OverrideState: 0
+    m_Value: 0
   lightTransportMultiBounce:
     m_OverrideState: 1
     m_Value: 1
@@ -238,6 +241,12 @@ MonoBehaviour:
   lightTransportWarmupSampleMultiplier:
     m_OverrideState: 1
     m_Value: 2
+  lightTransportPunctualLightCandidateCount:
+    m_OverrideState: 1
+    m_Value: 4
+  lightTransportRayTracingNormalBias:
+    m_OverrideState: 0
+    m_Value: 0
   patchFilteringTemporalSmoothing:
     m_OverrideState: 1
     m_Value: 0.8
@@ -274,6 +283,25 @@ MonoBehaviour:
   volumePatchWarpingEnabled:
     m_OverrideState: 1
     m_Value: 1
+  entityCullingSphereMode:
+    m_OverrideState: 0
+    m_Value: 0
+  entityCullingDistanceMargin:
+    m_OverrideState: 0
+    m_Value: 100
+  entityCullingDistance:
+    m_OverrideState: 0
+    m_Value: 150
+  entityCullingSmallObjectUnit:
+    m_OverrideState: 0
+    m_Value: 0
+  entityCullingMinScreenSize:
+    m_OverrideState: 0
+    m_Value: 16
+  entityCullingMinSolidAngle:
+    m_OverrideState: 0
+    m_Value: 1
+  m_SerializedVersion: 1
 --- !u!114 &-5520245016509672950
 MonoBehaviour:
   m_ObjectHideFlags: 3
@@ -986,6 +1014,9 @@ MonoBehaviour:
   m_SpatialFilter:
     m_OverrideState: 1
     m_Value: 0
+  m_DepthSampling:
+    m_OverrideState: 0
+    m_Value: 0
   m_TemporalFilter:
     m_OverrideState: 1
     m_Value: 0
@@ -1035,7 +1066,8 @@ MonoBehaviour:
     m_Value: 0
   fixedExposure:
     m_OverrideState: 1
-    m_Value: 0
+    m_Value: -1.6514962
+  m_Version: 1
 --- !u!114 &6940869943325143175
 MonoBehaviour:
   m_ObjectHideFlags: 3

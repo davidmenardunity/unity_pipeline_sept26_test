@@ -67,7 +67,10 @@ function describeError(e) {
   if (b.code === "revision_not_validated") lines.push("The project service is still producing this (common right after a cold start). Retry in a minute.");
   if (b.code === "editor_unavailable") lines.push("The project service has no Unity Editor to run this on right now. Retrying won't help until it has one.");
   if (b.code === "invalid_revision") lines.push("The project service doesn't know this revision. Pick another revision or refresh the workbench.");
-  if (b.code === "no_preview") lines.push("This asset type has no preview.");
+  if (b.code === "no_preview" || b.causeCode === "no_preview") lines.push("This asset type has no preview.");
+  if (b.causeCode === "import_failed" && /Type not found for scriptedImporterTypeName/.test(b.causeDetail ?? ""))
+    lines.push("The project doesn't have the importer the service asked for: update the com.unity.pipeline package in the project (and push it to the workbench's branch), then retry.");
+  else if (b.terminal) lines.push("The project service says sending this again won't help as things are: something in the project has to change first.");
   if (b.vpn) lines.push("Connect to the corporate VPN and retry.");
   return lines.join("\n");
 }
@@ -352,17 +355,21 @@ async function loadOrg(org, prefer) {
   const sel = $("projectSel");
   $("orgName").textContent = "…";
   put(sel, h("option", { value: "" }, "loading…"));
+  // A service account can't read the org (any role) nor, without an org role, its project list: keep going
+  // with the remembered project, and "Enter project ID…" for another.
+  const sa = /service account/.test(App.config?.token?.kind ?? "");
   try {
     const o = await getJson(`/api/orgs/${enc(org)}`);
     $("orgName").textContent = o.name ?? "";
   } catch (e) {
-    $("orgName").textContent = e.status === 404 ? "org not found" : "couldn't load org";
+    $("orgName").textContent = sa ? "a service account can't read the org's name" : e.status === 404 ? "org not found" : "couldn't load org";
     $("orgName").title = describeError(e);
-    put(sel, h("option", { value: "" }, "(no projects)"), h("option", { value: "__enter" }, "Enter project ID…"));
-    return;
   }
   let projects = [];
-  try { projects = await getJson(`/api/orgs/${enc(org)}/projects`); } catch (e) { $("orgName").title = describeError(e); }
+  try { projects = await getJson(`/api/orgs/${enc(org)}/projects`); } catch (e) {
+    $("orgName").title = describeError(e);
+    if (sa) $("orgName").textContent = "a service account can't list the org's projects: use Enter project ID…";
+  }
   const known = projects.some((p) => p.id === prefer);
   put(sel,
     prefer && known ? null : h("option", { value: "" }, projects.length ? "(pick a project)" : "(no projects)"),
@@ -405,7 +412,6 @@ async function start() {
     const pill = $("service");
     pill.textContent = "project service: needs a token";
     pill.className = "pill";
-    $("startService").hidden = true;
     $("cfgRepo").textContent = "(needs a token)";
     showView("config");
     return;
@@ -487,9 +493,10 @@ async function loadService() {
   try {
     const s = await getJson(`/api/service?branch=${enc(App.branch)}`);
     pill.textContent = `project service: ${s.summary}`;
-    pill.className = "pill " + (s.isReady ? "ok" : s.isStarting ? "warn" : "bad");
+    pill.className = "pill " + (s.isReady ? "ok" : s.isStarting || s.isIdle ? "warn" : "bad");
     pill.title = s.message ?? "";
-    $("startService").hidden = s.isReady;
+    // 1.0 has no start call: creating or reading a workbench starts it.
+    if (s.isIdle) pill.title = "Not running. It starts by itself when a workbench is created or read.";
     App.service = s;
     renderConfigHealth();
     return s;
@@ -507,6 +514,11 @@ async function loadService() {
 async function waitForService(op) {
   op.step("service", "active", "checking");
   let s = await getJson(`/api/service?branch=${enc(App.branch)}`, op);
+  // The 1.0 API starts an idle project service by itself when a workbench is created or read.
+  if (s.isIdle) {
+    op.step("service", "done", "idle: it starts with the request");
+    return true;
+  }
   if (!s.isReady && !s.isStarting) {
     op.note("The project service was stopped: asking it to start.");
     await postJson(`/api/service/start?branch=${enc(App.branch)}&wait=false`, {}, op);
@@ -524,14 +536,6 @@ async function waitForService(op) {
   op.step("service", "done", "ready");
   loadService();
   return true;
-}
-
-async function startService() {
-  const op = Ops.start({ title: "Start the project service", kind: "service", steps: [{ id: "service", label: "Project service" }] });
-  $("startService").disabled = true;
-  try { await op.run(waitForService); } catch { /* shown on the op */ }
-  $("startService").disabled = false;
-  loadService();
 }
 
 // ── branches and workbenches ────────────────────────────────────────────────
@@ -1087,7 +1091,6 @@ function wireConfig() {
   App.on("workbenches", renderUpdateButton);
   App.on("branches", renderUpdateButton);
   $("addEnvironment").addEventListener("click", addEnvironment);
-  $("startService").addEventListener("click", startService);
   $("service").addEventListener("click", loadService);
   $("token").addEventListener("click", pasteToken);
   $("changeToken").addEventListener("click", pasteToken);

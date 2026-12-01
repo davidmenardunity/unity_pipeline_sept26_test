@@ -1,9 +1,19 @@
 # Pipeline Explorer
 
-A small local web app for trying the Unity Pipeline APIs (production by default; set
-`PIPELINE_ENV=staging` in `Tools/.env` for staging): browse a
-project, switch branches, start workbenches, and request a file's artifacts
-(`.meta`, source, preview, and import content files).
+A small local web app for trying the Unity Asset Pipeline Client API 1.0
+(`https://services.api.unity.com/api/asset-pipeline/v1`; the spec is in
+[`../openapi/asset-pipeline-client-1.0.yaml`](../openapi/asset-pipeline-client-1.0.yaml), from
+<https://docs.unity.com/en-us/oas-asset-pipeline-client/1.0.0>). Production by default; set
+`PIPELINE_ENV=staging` in `Tools/.env` for staging. Browse a project, switch branches, start
+workbenches, and request a file's artifacts (`.meta`, source, 2D image, import content files, content
+archives).
+
+It runs as a user or as a **service account**: give it the account's key id and secret (Configuration,
+or `UNITY_SA_KEY_ID`/`UNITY_SA_SECRET` in `.env`) and it trades them at
+`POST /auth/v1/token-exchange?projectId=…` for a one-hour project token, renewed as needed. The account
+needs a role on the project (`automation.project_jobs.read` to read, `automation.project_pipelines.update`
+to change a workbench, `automation.project_pipelines.delete` to delete one). It sees only the workbenches
+it created, and gets `401` on repository connections.
 
 It's an ASP.NET Core server (`Program.cs`) that holds the bearer token and
 calls the pipeline through the typed client in
@@ -18,8 +28,7 @@ your token through it.
 The app reads `Tools/.env`, the same file `Tools/pipeline.http` uses (copy
 `Tools/.env.example`; `.env` is git-ignored). If that's missing it falls back to
 a `pipeline-main/pipeline-onboard.config` in a folder above, and `PIPELINE_ONBOARD_CONFIG`
-overrides both. Set up the project service, workbench and environment with
-`pipeline.http` (sections 1–4) or in the app. You need the VPN and the .NET 10 SDK.
+overrides both. You need the .NET 10 SDK (and the VPN for staging).
 
 ```bash
 dotnet run --project Tools/PipelineExplorer
@@ -131,26 +140,26 @@ Build Profile** recreates its scene and profile).
 | --- | --- |
 | **Org ID** / **Project** | `GET staging.services.unity.com/api/unity/legacy/v1/organizations/{org}` (name) and `…/{org}/projects?limit&offset` (internal host; archived projects hidden). The pick is remembered in this browser; `.env` isn't changed. **Enter project ID…** takes any UUID. |
 | Status bar / **Activity** | Every action is an operation with steps: project service start-up, workbench creation, validation (head, validation status), uploads, saves, previews. Activity lists them with the calls each made. |
-| Drop files on a folder | Upload as blobs, then `POST …/batch` into existing folders (a transaction when the folder is new): one new revision, which the panel follows until it validates. Then the tree shows it and selects the file. `.meta` files and folders can't be dropped. |
-| Project service pill / **Start service** | `GET …/projectservice/status`, `POST …/projectservice/start` (internal host). If the service is down when the workbenches are listed, the page follows its start and lists them again. |
+| Drop files on a folder | `PUT …/workbenches/{wb}/uploads/{id}` per file (28 MiB each), then one `POST …/workbenches/{wb}/changes` with a `folder` change for each folder on the way and a `save` per file: one new revision, which the panel follows until it validates. `.meta` files and folders can't be dropped. |
+| Project service pill | 1.0 has no project service routes: `GET …/workbenches` reports its state (`not_provisioned`, `starting`, `ready`…), and creating or reading a workbench starts it, so there's nothing to start by hand. |
 | **Branch** / ↻ | Branches from `git ls-remote` on `GIT_REPO_URL`, plus the branches of your workbenches. ↻ (or opening the list, when it's over 15 s old) refreshes branches and workbenches. **Other…** takes any name. |
-| Workbench's git branch | Pipeline only says which git branch a workbench came from when it's created (its own branch, `branchName`, is always `main`). The server remembers it (`%LOCALAPPDATA%\PipelineExplorer\workbench-branches.json`); others are matched by commit, else listed under "Branch unknown". |
+| Workbench's git branch | `upstreamBranch` in `GET …/workbenches`. For older workbenches the server also remembers the branch it created them on (`%LOCALAPPDATA%\PipelineExplorer\workbench-branches.json`). |
 | Progress strip | Creating a workbench, a workbench getting ready, a publish or an update: shown under the example tabs on every tab, until it's done or dismissed. |
-| **Update from git…** | Shown when the workbench is behind its branch. `PATCH …/workbenches/{wb} {type: "sync"}`, then checks the workbench's commit against the branch; if it didn't move, offers a fresh workbench. |
-| **Publish to git…** | `POST …/workbenches/{wb}/publishes`, pushing with Pipeline's git token. Needs a workbench with a VCS connection that can push: one made from a public URL fails with "could not read Username". `publishedRevision: ""` means nothing to publish. |
-| **Workbench** | `GET …/workbenches`, filtered to the branch. **New workbench**: starts the service if needed, then `POST …/workbenches {type:git, branch, repo, name, vcsConnectionId}` (name and VCS connection optional; only a workbench made with a VCS connection can publish). The dialog lists the project's connections from Build Automation v3 (`GET build-automation[.staging].services.api.unity.com/v3/orgs/{org}/projects/{project}/connections`) and prefills the one whose URL matches the repo. When there's none, it offers to create one first (`POST staging.services.unity.com/api/build-automation/v2/orgs/{org}/projects/{project}/connections {type:git, url, name, user, pass}`, Build Automation's internal API) with your GitHub user name and a personal access token that can push; the token is passed on, never stored or logged. **Delete**: `DELETE …/workbenches/{wb}`. |
-| Readiness pill | `GET …/workbenches/{wb}/head` + `GET …/workbenches/{wb}` (validation). Reads are pinned to the settled revision. |
-| **Environment** / **Add** | `GET`/`POST …/workbenches/{wb}/environments`. Previews and imports need one. |
-| File tree | `GET …/revisions/{rev}/file-tree/{path}` (path as one `%2F` segment). |
-| Selecting a file | `POST …/revisions/{rev}/asset-guid`, `GET …/assets/{guid}` |
-| **.meta file** | `GET …/revisions/{rev}/assets/{guid}/meta` |
-| **Source** | `GET …/revisions/{rev}/files/{path}` |
-| **Preview** | `POST …/environments/{env}/revisions/{rev}/previews` → job → `GET …/previews/{guid}?allowAsync=false` |
-| **Import results** | `POST …/environments/{env}/revisions/{rev}/imports {addresses:[G:{guid}]}` (or `T:{guid}+{importer type}`), then **Fetch**: `GET …/imports/{address}/{artifact}` |
+| **Update from git…** | Shown when the workbench is behind its branch. `POST …/workbenches/{wb}/pulls` (with an `Idempotency-Key`); `409 pull_conflict` when files changed on both sides. |
+| **Publish to git…** | `POST …/workbenches/{wb}/publishes {message}`. When the branch moved on (`409 publish_conflict`), it publishes on a new branch (`publishOnBranch: true`) and says "drafted". Needs a workbench made with a connection that can push. `GET …/pending-changes` lists what would go. |
+| **Workbench** | `GET …/workbenches`, filtered to the branch. **New workbench**: `POST …/workbenches {type:git, branch, repo, name, vcsConnectionId}` with an `Idempotency-Key`, sent again after each `202` without a body (the project service was starting). The dialog lists the project's connections (`GET …/connections`) and prefills the one for the repo; when there's none it offers to create one (`POST …/connections {providerType: GitHub, providerHost, target: <owner>, credential}`: 1.0 connects an organization, not one repository) with a token that can push, passed on and never stored or logged. **Delete**: `DELETE …/workbenches/{wb}`. |
+| Readiness pill | `GET …/workbenches/{wb}` (state, processing outcome) + `GET …/workbenches/{wb}/revisions?limit=1` (head, validated revision, the head's state). Lookups are pinned to the validated revision. |
+| **Environment** | 1.0 manages one WebGL environment per workbench itself: the picker shows that one, and imports, images and archives are made there. |
+| File tree | `GET …/workbenches/{wb}/assets?path=…&revision=…` (paged; a revision without a snapshot falls back to the newest). |
+| Selecting a file | `POST …/revisions/{rev}/asset-guid {paths}`, `POST …/revisions/{rev}/assets {guids}` |
+| **.meta file** | `GET …/workbenches/{wb}/assets/{guid}/meta` (newest processed revision, as for every file read in 1.0) |
+| **Source** | `GET …/workbenches/{wb}/files/{path}` |
+| **Preview** | `GET …/workbenches/{wb}/assets/{guid}/thumbnail?size=large`, else `size=small`; `409 no_preview` means none |
+| **Import results** | `GET …/workbenches/{wb}/assets/{guid}/import` (the asset's own importer: `T:` addresses aren't served), then **Fetch**: `…/import/artifact` (primary) or `…/import/artifacts/{name}` |
+| **Preview in player** / viewers | `GET …/workbenches/{wb}/assets/{guid}/content-archive`: a `.ca` for WebGL made by com.unity.pipeline's scene preview importer (the first one for an asset can take minutes) |
 | **Comments** | `/api/collab/…` passes through to `/collaboration/v1/…` (same host as the pipeline): `POST projects/{p}/annotations-search {target: unity/projects/{p}/assets/{guid}}` (the target form Collaboration accepts and its dashboard shows; older players' targets are rewritten to it), `POST …/annotations/export` (every asset), `GET …/annotations/{id}/replies`, `POST …/annotations` (comments and replies), `PATCH …/resolve` / `…/unresolve`, `DELETE …/annotations/{id}`. The player's Collaboration SDK calls the same route. Collaboration refuses the pipeline's user JWT (issuer `unity-ads`) and takes a Genesis access token: **Use a token for comments…** takes one (kept like the first, in `collab-token.dat`). `@` lists come from `GET …/api/access/legacy/v1/organizations/{org}/members`. |
 | Exchange (in **Activity** and the **Calls** tab) | Every call the server made, grouped by operation. Select one for the full exchange (token redacted) or **Copy as curl**. |
 
-Known limits, first seen on staging (see the pipeline playground's README): the first import
-requests after a cold start can answer `409 revision_not_validated` for
-minutes (press **Retry**); `T:` addresses only resolve for importers the
-project has (`import_not_found` otherwise).
+"Not yet" in 1.0 is `202` with no body and a `Retry-After`: the client waits it out (up to 15 minutes,
+20 for a content archive), so a cold project service or a first import shows as a long call, marked
+as polling in Activity.

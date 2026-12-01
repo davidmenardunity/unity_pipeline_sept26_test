@@ -1,0 +1,151 @@
+<!-- Auto generated from 'C:\work_repos\pipeline_staging_test\Unity_Pipeline_Test\Tools\CoAuthoring.Tests\Project\Assets' -->
+<Project Sdk="Unity.Sdk">
+  <PropertyGroup>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+    <EnableUnityEngineReferences>true</EnableUnityEngineReferences>
+    <AssemblyName>Assembly-CSharp</AssemblyName>
+    <RootNamespace></RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="**/*.cs" Exclude="**/.*" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DesignTimeBuild)' == 'true'">
+    <None Include="**/*.uxml" />
+    <None Include="**/*.uss" />
+    <None Include="**/*.shader" />
+    <None Include="**/*.compute" />
+    <None Include="**/*.cginc" />
+    <None Include="**/*.hlsl" />
+    <None Include="**/*.glslinc" />
+    <None Include="**/*.template" />
+    <None Include="**/*.raytrace" />
+    <None Include="**/*.urtshader" />
+    <None Include="**/*.asmdef" />
+    <None Include="**/*.txt" />
+    <None Include="**/*.xml" />
+    <None Include="**/*.fnt" />
+    <None Include="**/*.cd" />
+    <None Include="**/*.rsp" />
+    <None Include="**/*.asmref" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Editor/Unity.RenderPipelines.Core.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/PreviewAnnotations/Runtime/Unity.Pipeline.PreviewAnnotations.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Editor/Analytics/UnityEditor.UI.Analytics.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Runtime/TMP/Unity.TextMeshPro.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/AppLinking/Editor/Unity.Cloud.AppLinking.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.collaboration@eb2b6483b9ec/Core/Unity.Cloud.Collaboration.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.postprocessing@141166b789e3/PostProcessing/Runtime/Unity.Postprocessing.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/InternalBridge/Unity.InternalAPIEngineBridge.RenderPipelines.Core.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.gltfast@15da4aaf9675/Editor/Scripts/glTFast.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Editor/UnifiedRayTracing/Unity.Rendering.LightTransport.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ai.navigation@bb03111bde40/Runtime/Unity.AI.Navigation.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/ShaderLibrary/Unity.RenderPipelines.Core.ShaderLibrary.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.inputsystem@eb5618bd7351/InputSystem/Editor/Plugins/InputForUI/Unity.InputSystem.ForUI.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/PreviewStage/Editor/Unity.Pipeline.PreviewStage.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Editor/SettingsProvider/Unity.VisualScripting.SettingsProvider.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/Runtime/Unity.Cloud.Common.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/Editor/2D/Overrides/Unity.RenderPipelines.Universal.2D.Editor.Overrides.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/Editor/Unity.RenderPipelines.Universal.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ai.navigation@bb03111bde40/Editor/Updater/Unity.AI.Navigation.Updater.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.timeline@620e433232b6/Runtime/Unity.Timeline.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.pipeline@f0859aaaa87b/Runtime/IlInterpreter/Unity.Pipeline.IlInterpreter.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/PathTracing/Unity.PathTracing.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ai.navigation@bb03111bde40/Editor/Unity.AI.Navigation.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/Gameplay/Unity.Pipeline.Gameplay.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/Samples/Unity Pipeline Samples/0.8.0-exp.1/Scene Preview/Runtime/Unity.Pipeline.Samples.ScenePreview.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime-PrivateShared/Unity.RenderPipelines.Core.Runtime.Shared.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/Runtime/2D/Unity.RenderPipelines.Universal.2D.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Editor/InternalBridge/Unity.InternalAPIEngineBridge.RenderPipelines.Core.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/AnimationViewer/Runtime/Unity.Pipeline.AnimationViewer.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Editor/VisualScripting.Shared/Unity.VisualScripting.Shared.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.searcher@a463122f2c00/Editor/Unity.Searcher.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.collab-proxy@ac5a9def1e96/Editor/Unity.PlasticSCM.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/LevelEditor/Runtime/Unity.Pipeline.LevelEditor.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Runtime/VisualScripting.Core/Unity.VisualScripting.Core.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/UnifiedRayTracing/Unity.UnifiedRayTracing.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.pipeline@f0859aaaa87b/Runtime/Attributes/Unity.Pipeline.Attributes.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.pipeline@f0859aaaa87b/Editor/Unity.Pipeline.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ai.navigation@bb03111bde40/Editor/ConversionSystem/Unity.AI.Navigation.Editor.ConversionSystem.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/PreviewStage/Runtime/Unity.Pipeline.PreviewStage.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.shadergraph@252b8708cdbf/Editor/InternalBridge/Unity.InternalAPIEditorBridge.ShaderGraph.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.shadergraph@252b8708cdbf/ShaderGraphLibrary/Unity.RenderPipelines.ShaderGraph.ShaderGraphLibrary.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/AppLinking/Core/Unity.Cloud.AppLinking.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/Unity.RenderPipelines.Core.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.pipeline@f0859aaaa87b/Runtime/Unity.Pipeline.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.identity@fc5d4a19bfce/Core/Unity.Cloud.Identity.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Runtime/VisualScripting.Flow/Unity.VisualScripting.Flow.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Editor/TMP/Unity.TextMeshPro.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.collab-proxy@ac5a9def1e96/Editor/Assistant/Unity.PlasticSCM.Editor.Assistant.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Editor/VisualScripting.Flow/Unity.VisualScripting.Flow.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.graph-authoring@2e97da949747/Editor/Unity.GraphAuthoring.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.identity@fc5d4a19bfce/Editor/Unity.Cloud.Identity.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.gltfast@15da4aaf9675/Runtime/Scripts/DOTS/glTFast.dots.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ide.visualstudio@42af3a235209/Editor/Unity.VisualStudio.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/AppLinking/Runtime/Unity.Cloud.AppLinking.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/Lighting/SurfaceCache/Unity.SurfaceCache.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.collections@866ad6d7a02e/Unity.Collections/Unity.Collections.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.profiling.core@e5b83a35e7fd/Runtime/Unity.Profiling.Core.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/Lighting/DynamicAmbientProbe/Unity.DynamicAmbientProbe.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.pipeline@f0859aaaa87b/Runtime/ScenePreview/Unity.Pipeline.ScenePreview.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/SceneViewer/Runtime/Unity.Pipeline.SceneViewer.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/Lighting/ShadowMapCache/Unity.RenderPipelines.Core.ShadowMapCache.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.timeline@620e433232b6/Editor/Unity.Timeline.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Editor/VisualScripting.State/Unity.VisualScripting.State.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/GPUDriven/Unity.RenderPipelines.GPUDriven.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.mathematics@8306a64d0cd6/Unity.Mathematics/Unity.Mathematics.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Runtime/ObjectDispatcher/Unity.InternalAPIEngineBridge.ObjectDispatcher.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/Shaders/Unity.RenderPipelines.Universal.Shaders.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.inputsystem@eb5618bd7351/InputSystem/Runtime/Plugins/InputForUI/Unity.InputSystem.ForUI.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Runtime/UGUI/UnityEngine.UI.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/Editor/Unity.Cloud.Common.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.burst@626e66ab421b/Runtime/Unity.Burst.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Editor/VisualScripting.Core/Unity.VisualScripting.Core.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Runtime/InternalBridge/Unity.InternalAPIEngineBridge.004.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Editor/PathTracing/Unity.PathTracing.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.identity@fc5d4a19bfce/Runtime/Unity.Cloud.Identity.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Assets/PreviewAnnotations/Editor/Unity.Pipeline.PreviewAnnotations.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/Runtime/Unity.RenderPipelines.Universal.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.collaboration@eb2b6483b9ec/Runtime/Unity.Cloud.Collaboration.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.postprocessing@141166b789e3/PostProcessing/Editor/Unity.Postprocessing.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Packages/com.unity.visualscripting/Runtime/VisualScripting.State/Unity.VisualScripting.State.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal-config@767fc04a69c2/Runtime/Unity.RenderPipelines.Universal.Config.Runtime.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.universal@254c1e212dad/ShaderLibrary/Unity.RenderPipeline.Universal.ShaderLibrary.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.shadergraph@252b8708cdbf/Editor/Unity.ShaderGraph.Editor.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.render-pipelines.core@fd41aa168742/Editor-PrivateShared/Unity.RenderPipelines.Core.Editor.Shared.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.inputsystem@eb5618bd7351/InputSystem/Unity.InputSystem.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.gltfast@15da4aaf9675/Runtime/Scripts/glTFast.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.cloud.common@2c1c718dbc51/Core/Unity.Cloud.Common.gen.csproj" />
+    <ProjectReference Include="../../../../Library/PackageCache/com.unity.ugui@75c0d7049952/Editor/UGUI/UnityEditor.UI.gen.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <UpmProjectReference Include="UnityEngine.UI.gen.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="TextMateSharpPlastic.dll" />
+    <Reference Include="TextMateSharpPlastic.Grammars.dll" />
+    <Reference Include="Unity.VisualScripting.YamlDotNet.dll" />
+    <Reference Include="Unity.Collections.LowLevel.ILSupport.dll" />
+    <Reference Include="UnityPipeline.System.Runtime.CompilerServices.Unsafe.dll" />
+    <Reference Include="Unity.Plastic.Antlr3.Runtime.dll" />
+    <Reference Include="Unity.DataModel.dll" />
+    <Reference Include="unityplastic.dll" />
+    <Reference Include="OnigwrapPlastic.dll" />
+    <Reference Include="UnityPipeline.Microsoft.CodeAnalysis.CSharp.dll" />
+    <Reference Include="nunit.framework.dll" />
+    <Reference Include="Unity.Plastic.Newtonsoft.Json.dll" />
+    <Reference Include="log4netPlastic.dll" />
+    <Reference Include="Unity.VisualScripting.IonicZip.dll" />
+    <Reference Include="Unity.VisualScripting.Antlr3.Runtime.dll" />
+    <Reference Include="UnityPipeline.System.Reflection.Metadata.dll" />
+    <Reference Include="UnityPipeline.System.Collections.Immutable.dll" />
+    <Reference Include="Newtonsoft.Json.dll" />
+    <Reference Include="Unity.VisualScripting.TextureAssets.dll" />
+    <Reference Include="Mono.Cecil.dll" />
+    <Reference Include="UnityPipeline.Microsoft.CodeAnalysis.dll" />
+  </ItemGroup>
+  <!-- This assembly's own analyzer scope file, so its scoped analyzers, ruleset, globalconfig and additional files apply here. Projects that reference this one receive the same file automatically. -->
+  <Import Project="$(MSBuildProjectDirectory)/Assembly-CSharp.Analyzers.gen.props" Condition="Exists('$(MSBuildProjectDirectory)/Assembly-CSharp.Analyzers.gen.props')" />
+</Project>

@@ -4,10 +4,10 @@ using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Pipeline.Client;
 
-// Pipeline Explorer: a small local web app for trying the Unity Pipeline APIs.
-// The server holds the bearer token (read from pipeline-onboard.config) and
-// calls the pipeline through the repo's typed client; the page only talks to
-// this server, on 127.0.0.1.
+// Pipeline Explorer: a small local web app for trying the Unity Asset Pipeline Client API 1.0
+// (Tools/openapi/asset-pipeline-client-1.0.yaml). The server holds the token (a user's, or a
+// service account's key, exchanged for a project token) and calls the API through the repo's
+// typed client; the page only talks to this server, on 127.0.0.1.
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(builder.Configuration["urls"] ?? "http://127.0.0.1:5280");
@@ -54,6 +54,9 @@ app.Use(async (ctx, next) =>
             detail = api?.Detail,
             requestId = api?.RequestId,
             vpn = api?.IsVpnBlock,
+            causeCode = api?.CauseCode,
+            causeDetail = api?.CauseDetail,
+            terminal = api?.IsTerminal,
             bugReport = api?.BugReport,
         });
     }
@@ -121,7 +124,8 @@ api.MapPost("/token", (Pipelines p, PastedToken body) =>
 });
 
 // Sign in as a service account with its key id and secret (Unity Cloud > Administration > Service accounts).
-// Sent as Basic auth on every call, and saved like a pasted token: encrypted, never sent back to the page.
+// The client trades it at the token exchange for a project token (one hour, renewed as needed); the account
+// needs a role on the project. Saved like a pasted token: encrypted, never sent back to the page.
 api.MapPost("/service-account", (Pipelines p, ServiceAccountKey body) =>
 {
     var token = PipelineConfig.ServiceAccountKey(body.KeyId ?? "", body.Secret ?? "");
@@ -166,10 +170,15 @@ api.MapPost("/config/reload", (Pipelines p) =>
     return p.Describe();
 });
 
+// 1.0 has no project service routes: its state comes with the workbench list, and creating or reading
+// a workbench starts it.
 api.MapGet("/service", async (Pipelines p, string? branch, CancellationToken ct) =>
     Service(await p.For(branch).GetProjectServiceStatusAsync(ct)));
 
-// wait=false only asks for the start; the page then polls /service to show the steps.
+// The supported editor versions, newest first (for a new workbench).
+api.MapGet("/editor-versions", async (Pipelines p, CancellationToken ct) => await p.Default.ListEditorVersionsAsync(ct));
+
+// wait=false only asks for the start (by reading a workbench); the page then polls /service.
 api.MapPost("/service/start", async (Pipelines p, string? branch, bool? wait, CancellationToken ct) =>
 {
     var client = p.For(branch);
@@ -257,7 +266,8 @@ api.MapPost("/workbenches", async (Pipelines p, NewWorkbench body, CancellationT
     if (name is not null) p.RememberGitBranch(Pipelines.PendingKey(name), branch);
     if (body.VcsConnectionId is { Length: > 0 } vcs && !Guid.TryParse(vcs.Trim(), out _))
         return Results.BadRequest(new { error = "a VCS connection id is a UUID" });
-    var created = await c.CreateWorkbenchAsync(repo, branch, name, CancellationToken.None, body.VcsConnectionId);
+    var created = await c.CreateWorkbenchAsync(repo, branch, name, CancellationToken.None, body.VcsConnectionId,
+        body.ProjectDirectory, body.EditorVersion);
     p.RememberGitBranch(created.WorkbenchId, branch);
     return Results.Ok(p.WithGitBranch(created, new Dictionary<string, string>()));
 });
@@ -281,6 +291,26 @@ api.MapGet("/workbenches/{wb}", async (Pipelines p, string wb, HttpRequest reque
     catch (PipelineApiException e) { readinessError = e.Message; }
     return new { workbench, readiness, readinessError };
 });
+
+// The workbench's revisions, newest first: who made each, when, and whether it validated.
+api.MapGet("/workbenches/{wb}/revisions", async (Pipelines p, string wb, int? limit, CancellationToken ct) =>
+    await p.Default.ListRevisionsAsync(wb, Math.Clamp(limit ?? 20, 1, 100), ct));
+
+// What a publish would send.
+api.MapGet("/workbenches/{wb}/pending-changes", async (Pipelines p, string wb, CancellationToken ct) =>
+    await p.Default.ListPendingChangesAsync(wb, ct));
+
+// One revision's validation (with import diagnostics).
+api.MapGet("/workbenches/{wb}/revisions/{rev}/validation", async (Pipelines p, string wb, string rev, CancellationToken ct) =>
+    await p.Default.GetRevisionValidationAsync(wb, rev, ct));
+
+// The assets an asset refers to directly.
+api.MapGet("/workbenches/{wb}/assets/{guid}/references", async (Pipelines p, string wb, string guid, CancellationToken ct) =>
+    await p.Default.GetReferencesAsync(wb, guid, ct));
+
+// The asset as a binary glTF model.
+api.MapGet("/workbenches/{wb}/assets/{guid}/preview-3d", async (Pipelines p, string wb, string guid, CancellationToken ct) =>
+    Results.File(await p.Default.GetPreview3dAsync(wb, guid, null, ct), "model/gltf-binary", $"{guid}.glb"));
 
 api.MapGet("/workbenches/{wb}/environments", async (Pipelines p, string wb, CancellationToken ct) =>
     await p.Default.ListEnvironmentsAsync(wb, ct));
@@ -420,10 +450,12 @@ api.MapPost("/workbenches/{wb}/sync", async (Pipelines p, string wb, Cancellatio
 
 var envRev = api.MapGroup("/workbenches/{wb}/environments/{env}/revisions/{rev}");
 
-envRev.MapGet("/preview", async (Pipelines p, string wb, string env, string rev, string guid, CancellationToken ct) =>
-    await p.Default.GetPreviewAsync(wb, env, rev, guid, null, ct) is { } png
-        ? Results.File(png, "image/png")
-        : Results.NoContent());   // this asset type has no preview
+// The asset's 2D image (1.0's thumbnail, size=large, else the Editor's small one). The environment in the route is
+// the page's; 1.0 has only the one it manages.
+envRev.MapGet("/preview", async (Pipelines p, string wb, string env, string rev, string guid, string? size, CancellationToken ct) =>
+    await p.Default.GetPreviewAsync(wb, env, rev, guid, null, ct, size is "small" ? "small" : "large") is { } image
+        ? Results.File(image, ImageType(image))
+        : Results.NoContent());   // this asset type has no image
 
 // ── the embedded Scene Preview player ───────────────────────────────────────
 
@@ -435,68 +467,39 @@ api.MapGet("/scene-player", () => WebGlPlayer.Describe(scenePlayerDir, "scene-pl
 // The Animations tab: its clip list, player (AnimationViewer_WebGL) and generated models: AnimationEndpoints.cs.
 app.MapAnimations(api);
 
-// One call for "preview this asset in the player": a content archive (.ca) built by the pipeline for
-// the player's platform, and the URL the player downloads it from. Finds or creates the workbench's
-// environment for that platform, then runs the importer on the asset. The first import for an asset
-// (or in a new environment) can take minutes: the request is re-sent while the pipeline is still
-// producing it, up to 15 minutes.
-var readyToRetry = new HashSet<int> { 0, 409, 502, 503, 504 };
-// Since November 2026 these say the import will never come: no point re-sending.
-var givenUp = new HashSet<string> { "invalid_revision", "editor_unavailable", "no_preview" };
+// One call for "preview this asset in the player": the asset as a Unity content archive (.ca) for WebGL
+// (GET …/assets/{guid}/content-archive), and the URL the player downloads it from. 1.0 makes it in the web
+// environment it manages, with com.unity.pipeline's scene preview importer; the first request for an asset
+// can take minutes, and the client waits out its 202s. The bytes are kept here for the player's download.
+var archives = new ArchiveCache();
 rev.MapPost("/player-archive", async (Pipelines p, string wb, string rev, PlayerArchiveRequest body, CancellationToken ct) =>
 {
-    var c = p.Default;
     var platform = string.IsNullOrWhiteSpace(body.Platform) ? "WebGL" : body.Platform.Trim();
-    var importer = string.IsNullOrWhiteSpace(body.Importer) ? WebGlPlayer.ContentImporter : body.Importer.Trim();
-    var steps = new List<string>();
-
-    var env = (await c.ListEnvironmentsAsync(wb, ct))
-        .FirstOrDefault(e => string.Equals(e.Platform, platform, StringComparison.OrdinalIgnoreCase));
-    if (env is null)
+    if (!platform.Equals("WebGL", StringComparison.OrdinalIgnoreCase))
+        return Results.Json(new { error = $"the Asset Pipeline API 1.0 makes content archives for WebGL only, not {platform}" }, statusCode: 400);
+    var steps = new List<string> { "content archive for WebGL, in the environment the API manages" };
+    if (!string.IsNullOrWhiteSpace(body.Importer) && body.Importer.Trim() != WebGlPlayer.ContentImporter)
+        steps.Add($"(1.0 picks the importer itself: {body.Importer.Trim()} isn't selectable)");
+    var watch = Stopwatch.StartNew();
+    var bytes = await p.Default.GetContentArchiveAsync(wb, body.Guid, null, ct);
+    steps.Add($"GET …/assets/{body.Guid}/content-archive: {bytes.Length:N0} bytes in {watch.Elapsed.TotalSeconds:0.0} s");
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+    archives.Put(hash, bytes);
+    // contentHash covers everything in the archive, so two archives can be compared.
+    return Results.Ok(new
     {
-        env = await c.CreateEnvironmentAsync(wb, platform, ct);
-        steps.Add($"created a {platform} environment, {env.EnvironmentId}");
-    }
-    else steps.Add($"using the {platform} environment {env.EnvironmentId}");
-
-    var address = $"T:{body.Guid}+{importer}";
-    var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(15);
-    ImportSlot slot;
-    for (var attempt = 1; ; attempt++)
-    {
-        try
-        {
-            slot = await c.RequestImportAsync(wb, env.EnvironmentId, rev, address, null, ct);
-            // A big import (a scene, in a new environment) outlasts the gateway: the result then carries
-            // backend_bad_gateway / a timeout while the worker keeps going. Ask again; it answers once it's done.
-            if (IsTransientImportError(slot.Error?.Code) && DateTime.UtcNow < deadline)
-            {
-                steps.Add($"import attempt {attempt}: {slot.Error!.Code} (still producing); re-sending");
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
-                continue;
-            }
-            steps.Add($"import {address}: done (attempt {attempt})");
-            break;
-        }
-        catch (PipelineApiException e) when (readyToRetry.Contains(e.Status) && !givenUp.Contains(e.Code ?? "") && DateTime.UtcNow < deadline)
-        {
-            steps.Add($"import attempt {attempt}: {(e.Status == 0 ? "still producing (timed out)" : $"HTTP {e.Status} {e.Code}")}; re-sending");
-            await Task.Delay(TimeSpan.FromSeconds(5), ct);
-        }
-    }
-
-    if (!string.IsNullOrEmpty(slot.Error?.Code))
-        return Results.Json(new { error = $"{slot.Error.Code}: {slot.Error.Message}", steps }, statusCode: 422);
-    var names = slot.ArtifactNames();
-    var artifact = names.FirstOrDefault(n => n.EndsWith(".ca", StringComparison.OrdinalIgnoreCase));
-    if (artifact is null)
-        return Results.Json(new { error = $"the import produced no .ca (outputs: {string.Join(", ", names.Select(n => n.Length == 0 ? "(main)" : n))})", steps }, statusCode: 422);
-
-    var url = $"/api/workbenches/{wb}/environments/{env.EnvironmentId}/revisions/{Uri.EscapeDataString(rev)}/imports/artifact" +
-              $"?address={Uri.EscapeDataString(address)}&name={Uri.EscapeDataString(artifact)}";
-    // contentHash covers everything in the archive (what the asset uses too), so two archives can be compared.
-    return Results.Ok(new { environmentId = env.EnvironmentId, platform, address, artifact, url, steps, contentHash = slot.ContentHashOf(artifact) });
+        environmentId = PipelineClient.WebEnvironmentId, platform = "WebGL", address = $"G:{body.Guid}", artifact = ".ca",
+        url = $"/api/archives/{hash}", steps, contentHash = hash, revision = rev,
+    });
 });
+
+// A content archive the server fetched for the player (kept for an hour, the last 16).
+api.MapGet("/archives/{hash}", (string hash) =>
+    archives.Get(hash) is { } bytes ? Results.File(bytes, "application/octet-stream", $"{hash[..12]}.ca") : Results.NotFound());
+
+// The same, straight from the API: for a player or a tool that only knows the asset.
+api.MapGet("/workbenches/{wb}/assets/{guid}/content-archive", async (Pipelines p, string wb, string guid, CancellationToken ct) =>
+    Results.File(await p.Default.GetContentArchiveAsync(wb, guid, null, ct), "application/octet-stream", $"{guid}.ca"));
 
 envRev.MapPost("/imports", async (Pipelines p, string wb, string env, string rev, ImportRequest body, CancellationToken ct) =>
 {
@@ -513,35 +516,41 @@ envRev.MapGet("/imports/artifact", async (Pipelines p, string wb, string env, st
 // ── VCS connections (what lets Pipeline push to git) ────────────────────────
 
 api.MapGet("/vcs-connections", async (Pipelines p, CancellationToken ct) =>
-    Results.Bytes(await p.Default.ListVcsConnectionsJsonAsync(ct), "application/json"));
+    await p.Default.ListVcsConnectionsAsync(ct));
 
-// A git connection for the repo, with a token that can push (typed into the page by its owner, passed on to
-// Build Automation and never stored or logged here).
+// A connection to the repository host's organization (1.0 connects an organization, group or server, not one
+// repository), with a token that can push: typed into the page by its owner, passed on to Integration Manager
+// and never stored or logged here. A service account can't create one (401).
 api.MapPost("/vcs-connections", async (Pipelines p, NewVcsConnection body, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(body.Url)) return Results.BadRequest(new { error = "a connection needs the repository URL" });
-    var anonymous = string.IsNullOrWhiteSpace(body.User) && string.IsNullOrWhiteSpace(body.Token);
-    if (!anonymous && (string.IsNullOrWhiteSpace(body.User) || string.IsNullOrWhiteSpace(body.Token)))
-        return Results.BadRequest(new { error = "give both a user name and a token, or neither (a read-only connection)" });
-    var name = string.IsNullOrWhiteSpace(body.Name) ? body.Url.Trim().TrimEnd('/').Split('/').Last().Replace(".git", "") : body.Name.Trim();
+    if (string.IsNullOrWhiteSpace(body.Token))
+        return Results.BadRequest(new { error = "a connection needs a token that can read (and, to publish, push to) the repository" });
+    if (!Uri.TryCreate(body.Url.Trim(), UriKind.Absolute, out _))
+        return Results.BadRequest(new { error = "give the repository's https URL" });
     try
     {
-        // Build Automation's examples are clone URLs (…/repo.git); git takes both forms.
-        var url = body.Url.Trim().TrimEnd('/');
-        if (url.Contains("github.com/", StringComparison.OrdinalIgnoreCase) && !url.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) url += ".git";
-        var json = await p.Default.CreateVcsConnectionAsync(name, url, anonymous ? null : body.User!.Trim(), anonymous ? null : body.Token!.Trim(), ct);
+        var json = await p.Default.CreateVcsConnectionAsync(body.Url.Trim(), body.Token.Trim(), ct);
         return Results.Bytes(json, "application/json");
     }
     catch (PipelineApiException e)
     {
-        // Build Automation's answer only (never the request: it holds the token).
-        app.Logger.LogWarning("Creating the VCS connection for {Url} failed: HTTP {Status} {Code} {Detail}", body.Url, e.Status, e.Code, e.Detail ?? e.Message);
+        // Integration Manager's answer only (never the request: it holds the token).
+        app.Logger.LogWarning("Creating the connection for {Url} failed: HTTP {Status} {Code} {Detail}", body.Url, e.Status, e.Code, e.Detail ?? e.Message);
         throw;
     }
 });
 
+// 1.0 has no validate route: listing the connection's repositories uses its credential, which is the check.
 api.MapPost("/vcs-connections/{id}/validate", async (Pipelines p, string id, CancellationToken ct) =>
-    await p.Default.ValidateVcsConnectionAsync(id, ct) is { } problem ? Results.Ok(new { ok = false, problem }) : Results.Ok(new { ok = true }));
+{
+    try
+    {
+        var repos = await p.Default.ListConnectionRepositoriesAsync(id, ct);
+        return Results.Ok(new { ok = true, repositories = repos["results"] });
+    }
+    catch (PipelineApiException e) { return Results.Ok(new { ok = false, problem = e.Message }); }
+});
 
 api.MapDelete("/vcs-connections/{id}", async (Pipelines p, string id, CancellationToken ct) =>
 {
@@ -625,8 +634,18 @@ static async Task<string> WorkbenchBranchAsync(PipelineClient c, string wb, stri
 
 static object Service(ProjectServiceStatus s) => new
 {
-    s.Status, s.Message, s.IsReady, s.IsStarting, s.IsStopped, summary = s.Describe(),
-    jobStatus = s.ProjectService?.JobStatus, steps = s.ProjectService?.Steps,
+    s.Status, s.Message, s.IsReady, s.IsStarting, s.IsStopped, s.IsIdle, summary = s.Describe(),
+};
+
+// The type of an image 1.0 sent (PNG, JPEG, WebP, GIF, BMP), from its first bytes.
+static string ImageType(byte[] b) => b switch
+{
+    [0x89, (byte)'P', (byte)'N', (byte)'G', ..] => "image/png",
+    [0xFF, 0xD8, ..] => "image/jpeg",
+    [(byte)'G', (byte)'I', (byte)'F', ..] => "image/gif",
+    [(byte)'B', (byte)'M', ..] => "image/bmp",
+    [(byte)'R', (byte)'I', (byte)'F', (byte)'F', _, _, _, _, (byte)'W', (byte)'E', (byte)'B', (byte)'P', ..] => "image/webp",
+    _ => "application/octet-stream",
 };
 
 // Bytes back to the page, typed so it can show text and images inline.
@@ -637,14 +656,25 @@ static IResult Bytes(byte[] bytes, string fileName)
     return Results.File(bytes, "application/octet-stream", fileName);
 }
 
-// Import results that mean "the gateway gave up waiting", not "the import failed".
-static bool IsTransientImportError(string? code) =>
-    code is not null && (code.Contains("bad_gateway", StringComparison.OrdinalIgnoreCase)
-                         || code.Contains("timeout", StringComparison.OrdinalIgnoreCase)
-                         || code.Contains("unavailable", StringComparison.OrdinalIgnoreCase));
-
 record NewVcsConnection(string? Name, string? Url, string? User, string? Token);
-record NewWorkbench(string Branch, string? Repository, string? Name, string? VcsConnectionId = null);
+record NewWorkbench(string Branch, string? Repository, string? Name, string? VcsConnectionId = null,
+    string? ProjectDirectory = null, string? EditorVersion = null);
+
+/// <summary>Content archives fetched for the player, by SHA-256: the last 16, for an hour.</summary>
+sealed class ArchiveCache
+{
+    readonly ConcurrentDictionary<string, (DateTime At, byte[] Bytes)> items = new();
+
+    public void Put(string hash, byte[] bytes)
+    {
+        items[hash] = (DateTime.UtcNow, bytes);
+        foreach (var old in items.Where(kv => DateTime.UtcNow - kv.Value.At > TimeSpan.FromHours(1))
+                     .Concat(items.OrderByDescending(kv => kv.Value.At).Skip(16)).Select(kv => kv.Key).Distinct().ToList())
+            items.TryRemove(old, out _);
+    }
+
+    public byte[]? Get(string hash) => items.TryGetValue(hash, out var e) ? e.Bytes : null;
+}
 
 record ActivityItem(long Id, DateTimeOffset At, string Method, string Path, int Status, int Ms, string? RequestId,
     string? ErrorCode, string? ErrorDetail, bool IsPoll, string? Exchange, string? Curl, string? Op);
@@ -792,7 +822,8 @@ sealed class Pipelines
     public System.Text.Json.Nodes.JsonObject WithGitBranch(Workbench w, IReadOnlyDictionary<string, string> heads)
     {
         var node = System.Text.Json.JsonSerializer.SerializeToNode(w, System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
-        var known = GitBranchOf(w.WorkbenchId);
+        // 1.0 names the branch a workbench was made from (upstreamBranch); else what this app noted.
+        var known = w.UpstreamBranch is { Length: > 0 } upstream ? upstream : GitBranchOf(w.WorkbenchId);
         // Created from this app, but its answer was lost: the branch was noted under its name.
         if (known is null && w.Name is { Length: > 0 } name && GitBranchOf(PendingKey(name)) is { } pending)
             RememberGitBranch(w.WorkbenchId, known = pending);

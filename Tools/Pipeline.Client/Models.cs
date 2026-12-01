@@ -1,18 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Pipeline.Client;
 
-// Wire shapes as staging serves them (September 2026). Unknown fields are
-// ignored, so extra fields upstream don't break anything.
-
-public sealed record Page<T>(IReadOnlyList<T> Items);
-
-/// <summary>Asset search: {items:[…]} until October 2026, {workbenchVersion, results:[…]} since.</summary>
-public sealed record SearchPage(IReadOnlyList<SearchHit>? Items, IReadOnlyList<SearchHit>? Results);
-
-/// <summary>The workbench list: {items:[…]} until October 2026, {workbenches:[…]} since.</summary>
-public sealed record WorkbenchList(IReadOnlyList<Workbench>? Items, IReadOnlyList<Workbench>? Workbenches);
+// Wire shapes of the Asset Pipeline Client API 1.0 (Tools/openapi/asset-pipeline-client-1.0.yaml), and the
+// records the app works with. Unknown fields are ignored, so extra fields upstream don't break anything.
 
 /// <summary>An org as the legacy Unity API serves it; <c>GenesisId</c> is the numeric id (ORG_ID).</summary>
 public sealed record Organization(string Id, string? GenesisId, string? Name);
@@ -22,6 +15,34 @@ public sealed record CloudProject(string Id, string? GenesisId, string? Name, Da
 
 public sealed record ProjectPage(IReadOnlyList<CloudProject> Results, int Total, int Limit, int Offset);
 
+// ── workbenches ─────────────────────────────────────────────────────────────
+
+/// <summary>GET …/workbenches: the caller's workbenches and the project service's state.</summary>
+public sealed record WorkbenchListing(string? ProjectService, IReadOnlyList<WorkbenchSummary>? Workbenches, string? NextCursor);
+
+/// <summary>One row of the workbench list. <c>UpstreamBranch</c> is the git branch it was made from.</summary>
+public sealed record WorkbenchSummary(bool Ready, bool HeadReady, string? WorkbenchId, string? Name, string? Type,
+    string? UpstreamRepository, string? UpstreamRevision, string? VcsConnectionId, string? ProjectDirectory,
+    string? UpstreamBranch, string? Owner, DateTimeOffset? LastActivityAt, DateTimeOffset? CreatedAt);
+
+/// <summary>GET …/workbenches/{id}: one workbench and its state.</summary>
+public sealed record WorkbenchDetails(string WorkbenchId, string? Name, string? Type, string? UpstreamRepository,
+    string? UpstreamRevision, string? VcsConnectionId, string? ProjectDirectory, string? EditorVersion, string? State,
+    WorkbenchProcessing? Processing, JsonObject? LastAction);
+
+/// <summary>How the project service is processing the latest revision: running, succeeded or failed.</summary>
+public sealed record WorkbenchProcessing(string? Outcome, Problem? Error);
+
+/// <summary>1.0's error body (problem+json). <c>Cause</c> carries the project service's own answer.</summary>
+public sealed record Problem(string? Type, string? Title, int? Status, string? Detail, string? Category, string? Service,
+    string? Code, bool? Retryable, ProblemCause? Cause, string? RequestId);
+
+public sealed record ProblemCause(int? Status, string? Code, JsonObject? Body);
+
+/// <summary>
+/// A workbench as the page sees it. The 1.0 fields come in as init properties; <c>Validation.Status</c> is
+/// the processing outcome in the page's words (validated, in_progress, failed, starting).
+/// </summary>
 public sealed record Workbench(
     string WorkbenchId,
     string? Name,
@@ -35,51 +56,56 @@ public sealed record Workbench(
     IReadOnlyDictionary<string, WorkbenchBranch>? Branches,
     WorkbenchValidation? Validation,
     bool? DefaultHeadValidated,
-    string? ValidatedRevision = null,   // production reports it here, not on …/head
-    string? EditorVersion = null)       // since November 2026
+    string? ValidatedRevision = null,
+    string? EditorVersion = null)
 {
-    /// <summary>The validated revision of <paramref name="branch"/> (or the workbench's own), if any.</summary>
-    public string? ValidatedRevisionOf(string? branch) =>
-        branch is not null && Branches?.TryGetValue(branch, out var b) == true && !string.IsNullOrEmpty(b.ValidatedRevision ?? b.VerifiedRevision)
-            ? b.ValidatedRevision ?? b.VerifiedRevision : ValidatedRevision;
+    /// <summary>The git branch the workbench was made from (1.0 says so in the list).</summary>
+    public string? UpstreamBranch { get; init; }
+    public string? ProjectDirectory { get; init; }
+    public string? VcsConnectionId { get; init; }
+    /// <summary>starting, ready, stopping, failed.</summary>
+    public string? State { get; init; }
+    /// <summary>Your last create, pull or publish on it, as 1.0 reports it.</summary>
+    public JsonObject? LastAction { get; init; }
+    public DateTimeOffset? LastActivityAt { get; init; }
 }
 
-/// <summary>One entry of a workbench's branches map; verifiedRevision is called validatedRevision since October 2026.</summary>
 public sealed record WorkbenchBranch(string? Head, string? TransactionId, string? VerifiedRevision, string? ValidatedRevision = null);
 
 public sealed record WorkbenchValidation(string? Status, ValidationError? Error, ValidationError? PreviousError);
 
-/// <summary>Production adds cause, detail (the underlying exception) and retryNotBefore.</summary>
 public sealed record ValidationError(string? Category, string? Message, string? Cause = null, string? Detail = null,
     DateTimeOffset? RetryNotBefore = null);
 
-/// <summary><c>readiness</c> is one of settled / settling / gone / unknown.</summary>
+/// <summary><c>readiness</c> is one of settled / settling / unknown.</summary>
 public sealed record WorkbenchReadiness(string WorkbenchId, string Readiness, string? Branch, string? SettledRevision, string? Head)
 {
     public bool IsSettled => Readiness == "settled";
 }
 
-/// <summary>GET …/workbenches/{wb}/head (since October 2026, in place of …/readiness).</summary>
-/// <remarks>
-/// Its fields changed again in October 2026: settledRevision/settling became
-/// validatedRevision/validating. Both pairs are read.
-/// </remarks>
-public sealed record WorkbenchHead(string? Branch, string? Head, string? SettledRevision, bool Settling,
-    string? ValidatedRevision = null, bool Validating = false)
-{
-    [JsonIgnore] public string? Revision => !string.IsNullOrEmpty(ValidatedRevision) ? ValidatedRevision : SettledRevision;
-    [JsonIgnore] public bool Busy => Settling || Validating;
-}
+/// <summary>GET …/workbenches/{id}/revisions: newest first.</summary>
+public sealed record RevisionList(string? Head, string? ValidatedRevision, IReadOnlyList<RevisionEntry>? Revisions, string? NextCursor);
 
-/// <summary>A build profile: the platform an environment imports for (since October 2026).</summary>
-public sealed record BuildProfileInfo(string ProfileId, string? Name, string? BuildTarget);
+/// <summary>One revision; <c>State</c> is validated, superseded, failed, pending or never_validated.</summary>
+public sealed record RevisionEntry(string Revision, string? Parent, string? Author, string? Message, DateTimeOffset? Date,
+    string? AuthorName, string? Agent, string? State, string? ValidatedRevision, string? SupersededBy, Problem? Error);
 
-public sealed record ProfileList(IReadOnlyList<BuildProfileInfo>? Profiles, IReadOnlyList<BuildProfileInfo>? Items);
-
-public sealed record EnvironmentList(IReadOnlyList<PipelineEnvironment>? Environments, IReadOnlyList<PipelineEnvironment>? Items);
-
+/// <summary>The one environment the page shows: 1.0 manages a WebGL environment per workbench itself.</summary>
 public sealed record PipelineEnvironment(string EnvironmentId, string? Platform, string? ProfileId, string? WorkbenchId, string? Name,
     DateTimeOffset? CreatedAt = null);
+
+public sealed record EditorVersionListing(IReadOnlyList<string>? EditorVersions);
+
+/// <summary>A repository connection, flattened from Integration Manager's shapes.</summary>
+public sealed record VcsConnection(string Id, string Name, string? Type, string? Url, string? Scope, bool Revoked);
+
+// ── assets ──────────────────────────────────────────────────────────────────
+
+/// <summary>GET …/assets: a folder page or a search page.</summary>
+public sealed record AssetListPage(string? WorkbenchVersion, IReadOnlyList<AssetEntry>? Results, string? NextCursor);
+
+/// <summary>One listed asset; <c>Path</c> starts with '/', <c>Type</c> is file or folder.</summary>
+public sealed record AssetEntry(string? Path, string? Guid, string? Name, string? Type);
 
 public sealed record FileTreeEntry(string Path, bool IsFolder, string? Kind)
 {
@@ -89,19 +115,6 @@ public sealed record FileTreeEntry(string Path, bool IsFolder, string? Kind)
 }
 
 public sealed record FileTree(IReadOnlyList<FileTreeEntry> Entries, string? Revision);
-
-// The file-tree response as sent: entries said isFolder: true until October 2026, now type: "folder".
-public sealed record FileTreeEntryResponse(string Path, bool? IsFolder, string? Type, string? Kind);
-
-public sealed record FileTreeResponse(IReadOnlyList<FileTreeEntryResponse>? Entries, string? Revision);
-
-/// <summary>One row of a revision's manifest: an imported asset (Assets/, resolved packages, settings).</summary>
-public sealed record ManifestEntry(string Path, string? AssetGuid, bool IsFolder, string? MetafileHash)
-{
-    [JsonIgnore] public string RelativePath => Path.TrimStart('/');
-}
-
-public sealed record ManifestPage(IReadOnlyList<ManifestEntry> Items, string? NextCursor);
 
 public sealed record SearchHit(string Path, string? AssetGuid, string? Name, bool IsFolder, string? Type)
 {
@@ -121,17 +134,22 @@ public sealed record AssetInfo(
 
 public sealed record GuidResult(string? AssetGuid, BatchItemError? Error);
 
-public sealed record BatchItemError(string? Code, string? Message);
+/// <summary>A per-item error in a batch answer ({code, detail}).</summary>
+public sealed record BatchItemError(string? Code, string? Message, string? Detail = null);
 
-public sealed record GuidResults(IReadOnlyList<GuidResult>? Results, string? Revision);
+public sealed record GuidResults(IReadOnlyList<GuidResult>? Results);
 
-/// <summary>One slot of a batch import answer: the import manifest, or why the address didn't resolve.</summary>
+/// <summary>POST …/revisions/{rev}/assets: one entry per GUID asked for.</summary>
+public sealed record AssetBatch(IReadOnlyList<AssetBatchResult>? Results);
+
+public sealed record AssetBatchResult(AssetRecord? Asset, BatchItemError? Error);
+
+public sealed record AssetRecord(string? Guid, string? Path, string? Type, string? Name, long? Timestamp, string? MetafileHash,
+    string? FileHash, long? FileSize);
+
+/// <summary>An asset's import: the manifest (which names the artifacts), or why there isn't one.</summary>
 public sealed record ImportSlot(JsonElement? Manifest, BatchItemError? Error)
 {
-    /// <summary>
-    /// The artifact names in the manifest's <c>artifacts</c>. Staging lists plain
-    /// strings; objects with a name/path are accepted too, in case that changes.
-    /// </summary>
     /// <summary>The manifest's content hash for one artifact (files[].contentHash), or null.</summary>
     public string? ContentHashOf(string name)
     {
@@ -144,6 +162,7 @@ public sealed record ImportSlot(JsonElement? Manifest, BatchItemError? Error)
         return null;
     }
 
+    /// <summary>The artifact names in the manifest's <c>artifacts</c> ("" is the primary one).</summary>
     public IReadOnlyList<string> ArtifactNames()
     {
         if (Manifest is not { ValueKind: JsonValueKind.Object } m
@@ -165,44 +184,26 @@ public sealed record ImportSlot(JsonElement? Manifest, BatchItemError? Error)
     }
 }
 
-public sealed record ImportResults(IReadOnlyList<ImportSlot>? Results);
-
 /// <summary>
-/// A background job. Until October 2026: state + isTerminal. Since then possibly status
-/// (queued | processing | cancelling | cancelled | completed | failed); both are read.
+/// The project service's state as the workbench list reports it: not_provisioned, starting, ready,
+/// stopping or failed. 1.0 starts it when a workbench is created or read.
 /// </summary>
-public sealed record Job(string? JobId, string? Kind, string? State, bool IsTerminal, string? Status)
-{
-    [JsonIgnore] public bool IsDone => IsTerminal || Status is "completed" or "failed" or "cancelled";
-    [JsonIgnore] public string? Shown => State ?? Status;
-}
-
-public sealed record ProjectServiceStatus(string? Status, string? Message, ProjectServiceDetail? ProjectService)
+public sealed record ProjectServiceStatus(string? Status, string? Message, object? ProjectService)
 {
     public bool IsReady => Status == "ready";
 
-    /// <summary>
-    /// Really starting: "starting" with a start job still running. After an idle
-    /// shutdown the status keeps saying "starting" although its job has finished
-    /// (friction log F46); that's stopped.
-    /// </summary>
-    public bool IsStarting => Status == "starting" && !IsJobFinished;
+    public bool IsStarting => Status is "starting" or "stopping";
+
+    /// <summary>Not running, and it will start on the next create or read.</summary>
+    public bool IsIdle => Status == "not_provisioned";
 
     public bool IsStopped => !IsReady && !IsStarting;
 
-    bool IsJobFinished => ProjectService?.JobStatus is "Succeeded" or "Failed" or "Cancelled" or "Canceled";
-
-    /// <summary>For the header: "project service ready" / "starting…" / "stopped".</summary>
+    /// <summary>For the header: "project service ready" / "starting…" / "idle" / "stopped".</summary>
     public string Describe() =>
-        IsReady ? "project service ready" : IsStarting ? "project service starting…" : "project service stopped";
+        IsReady ? "project service ready" : IsStarting ? "project service starting…"
+        : IsIdle ? "project service idle (starts on first use)" : $"project service {Status ?? "unknown"}";
 }
-
-public sealed record ProjectServiceDetail(string? JobId, string? JobStatus, bool? IsReady,
-    IReadOnlyList<ProjectServiceStep>? Steps, IReadOnlyList<ProjectServiceWorker>? Workers);
-
-public sealed record ProjectServiceStep(string? Name, string? Status, int? Progress);
-
-public sealed record ProjectServiceWorker(string? WorkerId, string? JobStatus, string? EditorVersion, string? TargetPlatform);
 
 /// <summary>An API call that has just been sent (its <see cref="ApiCall"/> follows with the same id).</summary>
 public sealed record ApiCallStarted(long Id, DateTimeOffset At, string Method, string Path, bool IsPoll = false,
@@ -222,13 +223,11 @@ public sealed record ApiCall(
     bool IsPoll = false,
     ApiExchange? Exchange = null);
 
-/// <summary>The revision a commit produced.</summary>
+/// <summary>The revision a commit produced (or the one that already had the changes).</summary>
 public sealed record CommitResult(string? RevisionId, bool? NoNewRevision);
 
-/// <summary>What a blob upload hands back; the handle binds the bytes to a path when staged.</summary>
-public sealed record BlobUpload(string UploadHandle, string? ContentGuid, long? ByteCount);
+/// <summary>What an upload hands back; the handle goes in a save change.</summary>
+public sealed record UploadResult(string UploadHandle, long? ByteCount, string? Sha256);
 
-public sealed record OpenedTransaction(string TransactionId);
-
-/// <summary>What a publish did: published, drafted (landed on a draft branch), or a job state; and the raw answer.</summary>
+/// <summary>What a publish did: published, drafted (on a new branch), and the raw answer.</summary>
 public sealed record PublishResult(string Outcome, int Status, string Body);

@@ -15,6 +15,21 @@ public sealed class PipelineApiException : Exception
     public string Method { get; }
     public string Path { get; }
 
+    /// <summary>The project service's own code, which 1.0 relays in <c>cause.code</c> (no_preview, pull_conflict…).</summary>
+    public string? CauseCode { get; init; }
+
+    /// <summary>Whether 1.0 says sending the same request again can work.</summary>
+    public bool? Retryable { get; init; }
+
+    /// <summary>The project service's own explanation (<c>cause.body.detail</c>), e.g. why an import failed.</summary>
+    public string? CauseDetail { get; init; }
+
+    /// <summary>The project service's <c>disposition</c>: "terminal" means it won't succeed as things are.</summary>
+    public string? Disposition { get; init; }
+
+    /// <summary>Sending the same request again won't help: something has to change first (the project, a package…).</summary>
+    public bool IsTerminal => Retryable == false || Disposition == "terminal";
+
     /// <summary>An HTML 403 from the network edge: the caller isn't on the VPN.</summary>
     public bool IsVpnBlock { get; }
 
@@ -50,7 +65,8 @@ public sealed class PipelineApiException : Exception
 
     static string Hint(int status, string? code) => (status, code) switch
     {
-        (401, _) => " (token expired or for the other environment)",
+        (401, _) => " (token expired, for the other environment, or not one this route takes: a service account gets 401 on connections)",
+        (403, _) => " (no role on this project grants it, or a service account token without a project)",
         (404, "project_not_configured") => " (the org has no UVCS server location)",
         (503, "status_authority_unavailable") => " (project service not running?)",
         (501, "ps_capability_absent") => " (the backend refused this; the real upstream status is hidden, DVOPSWEB-7841)",
@@ -79,7 +95,21 @@ public sealed class PipelineApiException : Exception
             var problem = Str(root, "detail");
             var detail = message != null && problem != null && problem != message ? $"{message} {problem}"
                 : message ?? problem ?? Str(root, "title");
-            return new PipelineApiException(method, path, status, code, detail, Str(root, "requestId"), false);
+            // 1.0 relays the project service's answer in cause: its code is the specific one.
+            var cause = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("cause", out var c) ? c : default;
+            var causeCode = Str(cause, "code");
+            // The relay's own detail is generic ("…Its answer is in cause."): the service's detail says what went wrong.
+            var causeBody = cause.ValueKind == JsonValueKind.Object && cause.TryGetProperty("body", out var cb) ? cb : default;
+            var causeDetail = Str(causeBody, "detail") ?? Str(cause, "detail");
+            var disposition = Str(causeBody, "disposition") ?? Str(cause, "disposition");
+            if (causeDetail is not null) detail = causeDetail;
+            if (causeCode is not null && causeCode != code) detail = $"{detail} (cause: {causeCode})";
+            bool? retryable = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("retryable", out var r)
+                && r.ValueKind is JsonValueKind.True or JsonValueKind.False ? r.GetBoolean() : null;
+            return new PipelineApiException(method, path, status, code, detail, Str(root, "requestId"), false)
+            {
+                CauseCode = causeCode, Retryable = retryable, CauseDetail = causeDetail, Disposition = disposition,
+            };
         }
         catch (JsonException)
         {

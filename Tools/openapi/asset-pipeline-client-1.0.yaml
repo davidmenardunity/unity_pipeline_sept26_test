@@ -1,0 +1,4222 @@
+openapi: 3.0.0
+info:
+  contact:
+    name: Web And Hub Team
+    url: https://confluence.unity3d.com/display/INTTT
+  description: |
+    Public customer-facing APIs for the Unity Asset Pipeline.
+
+    This API is in beta. Only organizations enrolled in the beta can call it.
+
+    ## Annotations
+
+    This API does not serve annotations on assets. Annotations live in the
+    [Collaboration API](https://services.docs.unity.com/collaboration/v1/), under its own
+    namespace. That API does not define a target for an asset of this API, so there is no
+    documented way to annotate one. For authentication, the Collaboration API reference points to
+    [Service Account Authentication](https://services.docs.unity.com/docs/service-account-auth).
+  title: Unity Asset Pipeline Client API
+  version: '1.0'
+servers:
+  - description: Production
+    url: https://services.api.unity.com/api/asset-pipeline/v1
+paths:
+  /organizations/{organizationId}/projects/{projectId}/admin/workbenches:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+    get:
+      operationId: listAllAssetPipelineWorkbenches
+      summary: List every workbench you can see in the project
+      description: |
+        Returns every workbench in the project, not only yours. Only organization owners and
+        managers can call it. A service account's token gets `401`. The list comes from Unity
+        Version Control and holds the workbenches your repository permissions there let you see. It
+        does not start the project service.
+      tags:
+        - Workbenches
+      parameters:
+        - name: name
+          in: query
+          description: Only the workbench with exactly this name.
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. Omit it, together with `limit`, to get the
+            whole list.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most workbenches on one page. A value over 1000 counts as 1000. Omit it,
+            together with `cursor`, to get the whole list.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: The project's workbenches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectWorkbenchListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/connections:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+    get:
+      operationId: listAssetPipelineConnections
+      summary: List the project's repository connections
+      description: |
+        Returns the project's connections to its repositories, and those shared across its
+        organization, from Integration Manager. A connection's credential is never returned.
+        Integration Manager checks that you may read the project's connections. A service account's
+        token gets `401`.
+      tags:
+        - Connections
+      parameters:
+        - name: next
+          in: query
+          description: The `next` of the previous page. Omit it for the first page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: The most connections on one page, 1 to 100. 100 when omitted.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: One page of the project's connections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: createAssetPipelineConnection
+      summary: Connect an organization, group, or server
+      description: |
+        Connects the project to an organization, group, or server through Integration Manager.
+        Integration Manager checks the credential against the provider before it stores it, never
+        returns it, and checks that you may administer the project's connections. A project has one
+        connection per target: a second one returns `409`. A single repository is refused with
+        `UIM0309` for every provider: connect the organization, group, or server instead. A GitHub
+        personal account is refused with `UIM0205`. The code is in `cause.code`.
+        A `503` means Integration Manager did not answer, answered with a `503` of its own
+        (`service` is `integration-manager`, and `cause` carries its answer), or answered in a way
+        this API cannot relay. The create might still have happened: list the connections before you
+        send it again. A service account's token gets `401`.
+      tags:
+        - Connections
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConnectionRequest'
+      responses:
+        '201':
+          description: The connection, without its credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connection'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/connections/{connectionId}:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: connectionId
+        in: path
+        required: true
+        description: The `connectionId` of a connection `listAssetPipelineConnections` returned.
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAssetPipelineConnection
+      summary: Remove a repository connection
+      description: |
+        Removes one of the project's connections and its credential from Integration Manager, which
+        checks that you may administer the project's connections. Only users who are organization owners
+        or managers can call it. A service account cannot remove a connection, as in Integration Manager.
+        Only a connection the project owns can be removed: one shared across the organization returns
+        `403`. Before it removes anything, it lists the project's workbenches. If one still uses the
+        connection, it answers `409` with the code `connection_in_use` and the workbenches that hold it.
+        Whatever their status, a workbench that records the connection blocks the removal: publish
+        what it should keep and delete it first. A workbench on the organization's own Unity Version
+        Control server records no connection, so it never blocks. The list holds the workbenches your
+        repository permissions in Unity Version Control let you see, so one you cannot see does not
+        block. A `503` comes either from that check, before anything is removed, or from Integration
+        Manager, after which the removal might still have happened. List the connections before you
+        send it again.
+      tags:
+        - Connections
+      responses:
+        '204':
+          description: The connection and its credential were removed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: |
+            Workbenches use the connection (`connection_in_use`), or the Plastic credential of the
+            caller is not set up (`plastic_credential_not_configured`). Nothing was removed.
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - $ref: '#/components/schemas/GatewayProblem'
+              example:
+                type: urn:unity:asset-pipeline:problem:conflict
+                title: The current state of the resource does not allow this request.
+                status: 409
+                detail: Workbenches use this connection. Publish what they should keep and delete them, then remove the connection.
+                category: conflict
+                service: broker
+                code: connection_in_use
+                retryable: false
+                workbenches:
+                  - workbenchId: a0000000-0000-4000-8000-000000008498
+                    name: my-git-workbench
+                    status: Dirty
+                  - workbenchId: b0000000-0000-4000-8000-000000008498
+                    name: release
+                    status: Published
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/connections/{connectionId}/repositories:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: connectionId
+        in: path
+        required: true
+        description: The `connectionId` of a connection `listAssetPipelineConnections` returned.
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listAssetPipelineConnectionRepositories
+      summary: List the repositories a connection reaches
+      description: |
+        Returns the repositories one of the project's connections reaches, as Integration Manager
+        lists them with the connection's own credential. Integration Manager checks that you may read
+        the project's connections, and answers `400` for a connection it cannot browse yet, such as
+        a self-hosted Unity Version Control server (`UIM0201`) or a Unity Version Control connection
+        created without a `user` (`UIM0307`). A service account's token gets `401`.
+      tags:
+        - Connections
+      parameters:
+        - name: next
+          in: query
+          description: The `next` of the previous page. Omit it for the first page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: The most repositories on one page, 1 to 100. 100 when omitted.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: One page of the repositories the connection reaches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/connections/{connectionId}/repositories/{repository}/branches:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: connectionId
+        in: path
+        required: true
+        description: The `connectionId` of a connection `listAssetPipelineConnections` returned.
+        schema:
+          type: string
+          format: uuid
+      - name: repository
+        in: path
+        required: true
+        description: The `name` of a repository `listAssetPipelineConnectionRepositories` returned, not its `fullName`.
+        schema:
+          type: string
+    get:
+      operationId: listAssetPipelineRepositoryBranches
+      summary: List a repository's branches
+      description: |
+        Returns the branches of one repository a connection reaches, as Integration Manager lists them
+        with the connection's own credential. A repository outside the connection, one that does not
+        exist, and one the credential cannot see all return the same `400`. A service account's
+        token gets `401`.
+      tags:
+        - Connections
+      parameters:
+        - name: next
+          in: query
+          description: The `next` of the previous page. Omit it for the first page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: The most branches on one page, 1 to 100. 100 when omitted.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: One page of the repository's branches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BranchListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/editor-versions:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+    get:
+      operationId: listAssetPipelineEditorVersions
+      summary: List the supported editor versions
+      description: |
+        Returns the Unity editor versions the asset pipeline can run a project service with, newest
+        first. Only versions the asset pipeline supports are listed, prereleases of those included.
+        The list is the same for every project and can be up to ten minutes old.
+      tags:
+        - Editor versions
+      responses:
+        '200':
+          description: The supported editor versions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditorVersionListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+    get:
+      operationId: listAssetPipelineWorkbenches
+      summary: List the caller's workbenches
+      description: |
+        Returns the caller's workbenches in the project and the state of the project service.
+        Reading it never starts the project service. The list comes back even when the project
+        service is not running, for a user and for a service account. If the project service is
+        `not_provisioned`, creating or reading a workbench starts it. While the project service is
+        `starting`, `Retry-After` says when to ask again.
+      tags:
+        - Workbenches
+      parameters:
+        - name: name
+          in: query
+          description: Only the workbench with exactly this name.
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. Omit it, together with `limit`, to get the
+            whole list.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most workbenches on one page. A value over 1000 counts as 1000. Omit it,
+            together with `cursor`, to get the whole list.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: The caller's workbenches, and the state of the project service.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchListing'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: createAssetPipelineWorkbench
+      summary: Create a workbench
+      description: |
+        Creates a workbench from a branch, or from one revision of it. When the Unity project is in a
+        folder of the repository, `projectDirectory` names it. A project service that predates
+        folder support ignores the folder and creates the workbench at the repository root, and the
+        answer's `projectDirectory` is `null`. The answer is `409 conflict`, and nothing is created,
+        when the folder, or the repository root when `projectDirectory` is omitted, is not a Unity
+        project the project service can read: `cause.code` is `project_version_missing` when it has
+        no `ProjectSettings/ProjectVersion.txt`, and `project_version_invalid` when that file
+        declares no `m_EditorVersion` or is larger than 64 KiB. To fix it, point `projectDirectory`
+        at the folder that holds the project's `ProjectSettings/ProjectVersion.txt` (omit it when
+        that is the repository root), or commit a valid `ProjectVersion.txt` to the branch. The
+        answer is `202` in one of two forms:
+
+        - With `Location`: the workbench was created and is starting. The body is the workbench.
+          Read it at `Location` after `Retry-After` to see when it is ready.
+        - Without `Location` and without a body: the project service was not running, and nothing
+          was created. It is starting. Send the same request again after `Retry-After`.
+
+        This API can check the project before it creates the workbench. When the check is on, the
+        create can also answer with the codes in the list below. A `409` code from the check is at
+        the top level, with no `cause`. For a missing `ProjectVersion.txt`, or one with no
+        `m_EditorVersion`, it answers instead of the `409 conflict` above. Nothing is created and the
+        answer says what to fix. After you fix it, send the create again with a new
+        `Idempotency-Key`: the same key answers the same refusal.
+
+        - `409 project_file_missing`: there is no `ProjectSettings/ProjectVersion.txt` or
+          `Packages/manifest.json` in the project folder at that branch or revision. Check the branch,
+          the revision and `projectDirectory`, or commit the file.
+        - `409 unity_version_unsupported`: `ProjectVersion.txt` declares no `m_EditorVersion`, or a
+          Unity version older than the minimum, which the message names. Open the project in that
+          version or later and commit `ProjectSettings/ProjectVersion.txt`.
+        - `409 pipeline_package_missing`: the project does not include the pipeline package
+          (`com.unity.pipeline`). Add it to `Packages/manifest.json`, or embed it under `Packages/`,
+          and commit it.
+        - `409 vcs_connection_revoked`: the connection is revoked or locked. Rotate its credential in
+          Integration Manager, or wait for the project lockdown to end.
+        - `403 vcs_connection_inherited`: the connection belongs to the organization and the project
+          only inherits it. Create the connection in the project.
+        - `503`: the API could not read the project, from the repository host or from the connection.
+          Try again after `Retry-After`. When the host refused the connection's credential, check that
+          it can read the repository, with its scopes and its access, or rotate it first.
+      tags:
+        - Workbenches
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            A value you pick for one change you intend. Send it again unchanged when you retry.
+            A key belongs to you, one project, and one operation: the same value in another project or
+            operation is another key. This API keeps a key for up to 24 hours after your first request.
+            While it does, a request with the key gets you one of these answers:
+
+            - `409 idempotency_key_reused` when the path, query, or body differs from your first request.
+            - `409 idempotency_key_in_progress` while your first request runs.
+            - `409 idempotency_outcome_unknown` when your first request ended and this API kept no
+              answer for it, so it cannot tell whether it took effect. For the first 10 minutes after
+              your first request, you get `409 idempotency_key_in_progress` instead.
+            - The first answer again in every other case.
+
+            Some answers keep no key: a `202` without `Location`, or an error with `Retry-After`, when
+            this API knows your first request changed nothing. Your next request with the key then runs
+            as a new one.
+
+            Send 1 to 255 visible ASCII characters, bare or in one pair of double quotes.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 257
+            pattern: ^(?:"[!-~]{1,255}"|[!#-~][!-~]{0,254}|"|"[!-~]{0,253}[!#-~])$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkbenchRequest'
+      responses:
+        '202':
+          description: |
+            Created and starting, with `Location` and the workbench. Or not created, with no
+            `Location` and no body: send the same request again after `Retry-After`.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workbench'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineWorkbench
+      summary: Get a workbench and its state
+      description: |
+        Returns one workbench and its state: your own or, if you are an organization or project
+        owner or manager, another user's that Unity Version Control lets you see. On another user's
+        workbench, `lastAction` is absent: it shows only your own operations. `state` is `ready`
+        after the project service has processed a revision of the workbench. While `state` is `starting`,
+        `Retry-After` says when to read it again. When the project service is not running, the
+        answer is `202` with no body: it is starting, so read the workbench again after
+        `Retry-After`.
+      tags:
+        - Workbenches
+      responses:
+        '200':
+          description: The workbench.
+          headers:
+            Retry-After:
+              description: |
+                Seconds to wait before reading it again. Only while `state` is `starting` or
+                `lastAction.outcome` is `running`.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workbench'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deleteAssetPipelineWorkbench
+      summary: Delete a workbench
+      description: |
+        Deletes one of your workbenches. Changes that are not published are lost, and an open
+        transaction is cancelled. The answer is `204` when the workbench was yours and is now gone,
+        also when the project service no longer had it. It is `404` when this API has no such
+        workbench for you: an ID it never issued, one that belongs to someone else, or one you
+        already deleted, so repeating a delete answers `404`, not a second `204`. When the project
+        service is not running, the answer is `202` with no body. Nothing was deleted, so send the
+        same request again after `Retry-After`.
+
+        When the project service refuses the delete, nothing is deleted and its answer is in `cause`.
+        A `409` with `cause.code` `operation_in_progress` means another create or publish of this
+        workbench is running: send the same request again after `Retry-After`. A `403` with
+        `cause.code` `workbench_delete_refused` means Unity Version Control refused you the delete.
+      tags:
+        - Workbenches
+      responses:
+        '204':
+          description: The workbench was deleted.
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    get:
+      operationId: listAssetPipelineWorkbenchAssets
+      summary: List the assets in a folder of a workbench, or search them
+      description: |
+        Returns the files and folders in one folder of one of your workbenches. Send `q` to search
+        instead: the answer is then the assets whose name contains `q`, ignoring case, in that folder
+        and in every folder under it. `match` changes how `q` is compared.
+
+        The list shows the workbench at `revision` when you send it, else at the newest revision the
+        project service has processed, and `workbenchVersion` is that revision. The list is always
+        paged, and every page of one list shows the same revision, because the cursor carries it. A folder lists its files and folders by name,
+        ignoring case. A search lists them in the project service's order.
+
+        Until a revision is processed, or while the project service prepares the revision you named,
+        the answer is `202` with no body: send the same request again after `Retry-After`. The first request can take a while, because it starts the project service
+        when it is not running.
+
+        The list does not say whether an asset has a 2D preview, and not every asset has one. To show
+        one, call `getAssetPipelineAssetThumbnail` with the asset's `guid`.
+
+        The root of the workbench does not list the `Packages` folder, and a `path` of `Packages`
+        answers `404` with `category` `not_found` and `cause.code` `asset_not_found`. A `path` of
+        `Packages/<package>` lists that package's folder.
+
+        The project service may answer `409` with `cause.code` `snapshot_not_cached`, for a revision
+        you named or for the newest one. It has no cached snapshot for the revision and doesn't treat
+        your credential as the workbench owner's in Unity Version Control, so it won't produce one.
+        Sending it again fails the same way until the owner's request or a validation run produces
+        the snapshot.
+
+        A search page carries the project service's `ETag`. Send it back in `If-None-Match` with the
+        same request, and the answer is `304` with no body while the page is unchanged. The tag names
+        the revision and the search, `match` included, so a newer revision or another search answers
+        `200`. A folder page has no `ETag`.
+      tags:
+        - Assets
+      parameters:
+        - name: path
+          in: query
+          description: |
+            The folder, as its names from the root of the workbench joined by `/`, such as
+            `Assets/Textures`. Leave it out for the root. It must name a folder, and no name in it can
+            be empty, `.` or `..`.
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: |
+            The text to search for in asset names. An asset is a file or a folder, and its name is
+            the last part of its path, up to its first `.`. The search doesn't look at the extension
+            or at the folders above the asset. For example, `Icon` finds `Assets/UI/Icon.png`, but
+            `png` and `UI` don't find that file. Send it, even empty, to search instead of listing
+            the folder. An empty `q` matches every asset.
+          schema:
+            type: string
+        - name: match
+          in: query
+          description: |
+            How `q` is compared, ignoring case. It only applies to a search, and it is passed to the
+            project service as written, so a value it does not know answers `400` with its refusal in
+            `cause`.
+
+            - `contains`, the default: the asset name contains `q`. The asset name is the file name up
+              to its first `.`, so `Icon` finds `Icon.png` and `png` does not.
+            - `exact`: the asset name is `q`.
+            - `filename`: the full file name, extension included, contains `q`, so `png` finds
+              `Icon.png`.
+          schema:
+            type: string
+            example: filename
+        - name: revision
+          in: query
+          description: |
+            The revision to list, a changeset number of the workbench's repository, such as one from
+            `listAssetPipelineWorkbenchRevisions`. Leave it out for the newest processed revision. A
+            revision the workbench does not have is the project service's `404`, with its answer in
+            `cause`.
+
+            The project service lists a validated revision only while it still holds its snapshot,
+            which it keeps for the newest revisions only. Among the answers for a revision it won't
+            list are these `409`s, with its answer in `cause.code`:
+
+            - `revision_superseded`: the revision was still pending when a newer one validated.
+            - `revision_never_validatable`: the revision can never be validated. Sending it again
+              doesn't help.
+            - `snapshot_unavailable`: the revision validated, but its snapshot was evicted. Sending
+              it again doesn't help.
+            - `validation_failed`: the revision's validation failed. For a revision that isn't the
+              newest, sending it again doesn't help. For the newest, when
+              `cause.body.validationError.retryNotBefore` is present, the project service validates it
+              again on the workbench owner's next request after that time.
+
+            Where `cause.body.validatedRevision` is present, send that revision, or leave `revision`
+            out. The revision it names may not be validated yet, so the project service can answer it
+            with one of the answers above.
+
+            An inconclusive validation answers `503` instead, and that one is retryable.
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. It only works for the list it came from: the same
+            workbench, `path`, `q`, `match` and `revision`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most assets on one page. Without it a page holds 500, and a value over 2000 counts as
+            2000. These are the project service's own limits for a search, and a folder page uses the
+            same ones.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            default: 500
+        - name: If-None-Match
+          in: header
+          description: |
+            The `ETag` of a search page you already have. Only a search reads it.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of assets.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetListing'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '304':
+          description: The search page you sent the `ETag` of is unchanged.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/content-archive:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetContentArchive
+      summary: Get the content archive of an asset
+      description: |
+        Returns one asset in one of your workbenches as a Unity content archive (`.ca`), the content a
+        Unity player loads into a scene, at the newest revision the project service has processed and
+        built for WebGL. Until the archive is ready, the answer is `202` with no body: send the same
+        request again after `Retry-After`. The first request can take a while, because it starts the
+        project service when it is not running, prepares a web environment for the workbench, and
+        imports the asset in the Unity Editor.
+
+        The archive is produced by the scene preview importer of the `com.unity.pipeline` package, so
+        the project must contain that package. When the project service cannot produce the archive,
+        the error carries the project service's answer in `cause`. An `assetGuid` that is not 32
+        hexadecimal digits answers `400` with code `request_invalid`.
+      tags:
+        - Previews
+      responses:
+        '200':
+          description: The content archive, as the project service produced it.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The archive is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/import:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetImport
+      summary: Get what the import of an asset produced
+      description: |
+        Returns the project service's import manifest for one asset in one of your workbenches, at
+        the newest revision the project service has processed and imported for WebGL: the import
+        result and the names of the artifacts it produced. Pass a name to
+        `getAssetPipelineAssetImportArtifact` to read that artifact. The artifact named `""` is the
+        primary one, read with `getAssetPipelineAssetImportPrimaryArtifact`. The manifest is the project
+        service's, relayed as it wrote it, so a member not listed here can appear.
+
+        Until the import is ready, the answer is `202` with no body: send the same request again
+        after `Retry-After`. The first request can take a while, because it starts the project
+        service when it is not running, prepares a web environment for the workbench, and imports the
+        asset in the Unity Editor. When the project service cannot import the asset, the error carries
+        the project service's answer in `cause`. An `assetGuid` that is not 32 hexadecimal digits
+        answers `400` with code `request_invalid`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The import manifest, as the project service wrote it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetImport'
+        '202':
+          description: |
+            The import is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/import/artifact:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetImportPrimaryArtifact
+      summary: Get the primary artifact the import of an asset produced
+      description: |
+        Returns the bytes of the import's primary artifact, at the same revision and in the same web
+        environment as `getAssetPipelineAssetImport`. The primary artifact is the one named `""`
+        in `artifacts`, and this is the only way to read it, because a path cannot carry an empty
+        name. Until the artifact is ready, the answer is `202` with no body: send the same request again
+        after `Retry-After`. If the project service refuses the read, its answer is in `cause`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The artifact, as the project service produced it.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The artifact is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/import/artifacts/{artifactName}:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+      - name: artifactName
+        in: path
+        required: true
+        description: |
+          One of the names `getAssetPipelineAssetImport` returns in `artifacts`, other than the empty one,
+          which a path cannot carry. Read it with `getAssetPipelineAssetImportPrimaryArtifact`.
+          Send a `/` in the name as `%2F`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetImportArtifact
+      summary: Get one artifact the import of an asset produced
+      description: |
+        Returns the bytes of one artifact that `getAssetPipelineAssetImport` lists in `artifacts`, at
+        the same revision and in the same web environment. Until the artifact is ready, the answer is
+        `202` with no body: send the same request again after `Retry-After`. A name the import did not
+        produce answers `404`, with the project service's answer in `cause`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The artifact, as the project service produced it.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The artifact is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/meta:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetMeta
+      summary: Get the .meta file of an asset
+      description: |
+        Returns the bytes of an asset's `.meta` file in one of your workbenches, at the newest
+        revision the project service has processed. Until the file is ready, the answer is `202` with
+        no body: send the same request again after `Retry-After`. The first request can take a while,
+        because it starts the project service when it is not running. When the project service cannot
+        read the file, the error carries the project service's answer in `cause`. An `assetGuid` that
+        is not 32 hexadecimal digits answers `400` with code `request_invalid`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The `.meta` file, as the project service read it (YAML).
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The file is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/preview-3d:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetPreview3d
+      summary: Get a 3D model of an asset
+      description: |
+        Returns one asset in one of your workbenches as a binary glTF model (GLB), at the newest
+        revision the project service has processed. Until the model is ready, the answer is `202` with
+        no body: send the same request again after `Retry-After`. The first request can take a while,
+        because it starts the project service when it is not running.
+
+        When the project service cannot make a model of the asset, the error carries the
+        project service's answer in `cause`. An `assetGuid` that is not 32 hexadecimal digits answers
+        `400` with code `request_invalid`.
+      tags:
+        - Previews
+      responses:
+        '200':
+          description: The model.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+          content:
+            model/gltf-binary:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The model is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/references:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetReferences
+      summary: List the assets an asset refers to
+      description: |
+        Returns the assets that one asset in one of your workbenches refers to directly, at the newest
+        revision the project service has processed. `workbenchVersion` is that revision. Each GUID is
+        listed once, in the order the asset first names it, and its `status` says what it is.
+
+        The references are the `guid:` values in the asset's file and in its `.meta` file. The asset's
+        file is read only when Unity saved it as text YAML. For any other file, such as a texture, a
+        model or a binary asset, `sourceRead` is `false` and only the `.meta` file is read. A folder
+        refers to nothing. An asset with no references answers `200` with an empty list.
+
+        Until the revision is processed, the answer is `202` with no body: send the same request again
+        after `Retry-After`. The first request can take a while, because it starts the project service
+        when it is not running. An unknown `assetGuid` answers `404`, with the project service's answer
+        in `cause`. An asset that names more than 10000 distinct GUIDs answers `400 file_too_large`. An
+        `assetGuid` that is not 32 hexadecimal digits answers `400 request_invalid`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The asset's direct references.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetReferences'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/source:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetSource
+      summary: Get the source file of an asset
+      description: |
+        Returns the bytes of an asset's source file, such as the `.png` of a texture, in one of your
+        workbenches, at the newest revision the project service has processed. The bytes come as a
+        download, whatever the file is. The whole file comes back: a `Range` header is ignored.
+
+        Until the file is ready, the answer is `202` with no body: send the same request again after
+        `Retry-After`. The first request can take a while, because it starts the project service when
+        it is not running. An asset the revision does not have answers `404` with `cause.code`
+        `asset_not_found`. When the project service answers with an error, `cause` carries its answer.
+        An `assetGuid` that is not 32 hexadecimal digits answers `400` with code `request_invalid`.
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: The source file, as the project service read it.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The file is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/assets/{assetGuid}/thumbnail:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: assetGuid
+        in: path
+        required: true
+        description: |
+          The asset's GUID, as Unity writes it in the asset's `.meta` file.
+          `listAssetPipelineWorkbenchAssets` returns it as `guid`.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineAssetThumbnail
+      summary: Get a 2D image of an asset
+      description: |
+        Returns a 2D image of one asset in one of your workbenches. The image shows the asset at the
+        newest revision the project service has processed. Until the image is ready, the answer is
+        `202` with no body: send the same request again after `Retry-After`. The first request can
+        take a while, because it starts the project service when it is not running.
+
+        `size` picks the image. `small`, the default, is the thumbnail the Unity Editor shows.
+        `large` is a larger image, made by the 2D preview importer of the `com.unity.pipeline` package,
+        so the project must contain that package. The first `large` request for an asset can take
+        longer, because it imports the asset in the Unity Editor.
+
+        An asset with no 2D image answers an error, with the project service's answer in `cause`.
+        With `small`, such as for a prefab, it is `409` and `cause.code` is `no_preview`. Sending it
+        again answers the same. A `large` request that fails answers its own error, never the `small`
+        image.
+
+        A PNG, JPEG, WebP, GIF, or BMP image comes with its own type. Any other type comes as
+        `application/octet-stream` with `Content-Disposition: attachment`.
+      tags:
+        - Previews
+      parameters:
+        - name: size
+          in: query
+          description: |
+            `small` or `large`. Omit it, or leave it empty or blank, for `small`. Any other value
+            answers `400` with code `request_invalid`. With `large`, an `assetGuid` that is not 32
+            hexadecimal digits answers `400` with code `request_invalid` too.
+          schema:
+            type: string
+            enum:
+              - small
+              - large
+            default: small
+      responses:
+        '200':
+          description: The image.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: '`attachment`, only when the type is `application/octet-stream`.'
+              schema:
+                type: string
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            image/gif:
+              schema:
+                type: string
+                format: binary
+            image/bmp:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The image is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/changes:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    get:
+      operationId: listAssetPipelineWorkbenchChanges
+      summary: List the files that changed between two revisions
+      description: |
+        Returns the files that differ between two revisions of one of your workbenches, ordered by
+        path. The list is the project service's own, as it answered it.
+
+        When the project service is not running, the answer is `202` with no body: it is starting,
+        so send the same request again after `Retry-After`.
+      tags:
+        - Workbenches
+      parameters:
+        - name: fromRevision
+          in: query
+          required: true
+          description: The revision to compare from.
+          schema:
+            type: string
+        - name: toRevision
+          in: query
+          description: The revision to compare to. Omit it for the head of the workbench's branch.
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. Without `cursor` and `limit` the whole list comes
+            in one answer, and an answer over 32 MiB fails with `500`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most items on one page. A value over 1000 counts as 1000. Without `limit` and
+            `cursor` the whole list comes in one answer, and an answer over 32 MiB fails with `500`,
+            so send `limit` and follow `nextCursor` when the list can be long.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: One page of changed files.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchChangeList'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: commitAssetPipelineWorkbenchChanges
+      summary: Commit several changes at once
+      description: |
+        Saves, deletes, and moves files, and creates folders, in one of your workbenches, in one commit
+        to the workbench's branch. Either every change is committed or none is. The changes are applied
+        in the order sent. To save a file, send its bytes with `writeAssetPipelineWorkbenchUpload`, and
+        send the `uploadHandle` that returns. Deleting or moving an asset also deletes or moves its
+        `.meta` file. A saved or moved file's folder must already exist when its change is applied, or
+        the commit returns `400`. To put a file in a new folder, send the `folder` change before the
+        change that needs it. The parent folder of a `folder` change must already exist, or an
+        earlier `folder` change in the same request must create it. A `folder` that already exists changes nothing. So does a
+        `folder` at the path of an existing file: no folder is created, and a later change under that
+        path fails the request with `400`.
+
+        The answer is `200` after the commit is done. When the project service is not running, the
+        answer is `202` with no body and nothing was committed: it is starting, so send the same
+        request again after `Retry-After`.
+
+        When the project service cannot say whether the commit happened, the answer is `500` with
+        `retryable` `false`. Read the workbench before you send the changes again.
+
+        Only one write can run on a workbench at a time. When another write is running, the answer
+        is `409` with `cause.code` `transaction_exists`, and nothing was committed. A write that failed
+        can also cause this answer for a while, until the project service closes what it left open.
+        Wait, then send the request again.
+      tags:
+        - Files
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommitWorkbenchChangesRequest'
+      responses:
+        '200':
+          description: Every change was committed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchCommit'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/files/{path}:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: |
+          The file's path in the workbench, such as `Assets/Textures/rock.png`, with each `/` sent
+          as `%2F`. No part of it can be empty, `.` or `..`. It can't contain `\` or a control
+          character, and it has at most 1024 characters.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineWorkbenchFile
+      summary: Get one file
+      description: |
+        Returns the bytes of one file in one of your workbenches, at the newest revision the project
+        service has processed. The bytes come as a download, whatever the file is. The whole file
+        comes back: a `Range` header is ignored. A file you just saved shows after the project service
+        has processed the revision of the save. Until then, the answer is the file as it was before,
+        or `404`.
+
+        Until the file is ready, the answer is `202` with no body: send the same request again after
+        `Retry-After`. The first request can take a while, because it starts the project service when
+        it is not running. A path the revision does not have, or a path to a folder, answers `404`
+        with `cause.code` `asset_not_found`. A path that breaks the rules of `path` answers
+        `400` with code `request_invalid`. When the project service answers with an error, `cause`
+        carries its answer.
+      tags:
+        - Files
+      responses:
+        '200':
+          description: The file, as the project service read it.
+          headers:
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Always `attachment`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '202':
+          description: |
+            The file is not ready. Send the same request again after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    put:
+      operationId: saveAssetPipelineWorkbenchFile
+      summary: Save one file
+      description: |
+        Creates or replaces one file in one of your workbenches, and commits it to the workbench's
+        branch. Send the file's bytes as the body, as `application/octet-stream`. The body has at
+        most 5 MiB (5,242,880 bytes). For a larger file, use `writeAssetPipelineWorkbenchUpload`.
+        The file's folder must already exist. A save into a folder that doesn't exist returns `400`.
+
+        The answer is `200` after the commit is done. When the file did not change, `noNewRevision`
+        is `true` and `revisionId` is the revision that already had it. When the project service is
+        not running, the answer is `202` with no body and nothing was saved: it is starting, so send
+        the same request again after `Retry-After`.
+
+        When the project service cannot say whether the commit happened, the answer is `500` with
+        `retryable` `false`. Read the workbench before you save the file again.
+
+        Only one write can run on a workbench at a time. When another write is running, the answer
+        is `409` with `cause.code` `transaction_exists`, and nothing was saved. A write that failed
+        can also cause this answer for a while, until the project service closes what it left open.
+        Wait, then send the request again.
+
+        For a body over 5 MiB, the gateway returns `413`, or this API returns `400` with code
+        `file_too_large`.
+      tags:
+        - Files
+      parameters:
+        - name: message
+          in: query
+          description: |
+            A message for the commit, of up to 4096 UTF-16 characters. The project service keeps it
+            as the revision's message.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The file was saved and committed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchCommit'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/pending-changes:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    get:
+      operationId: listAssetPipelineWorkbenchPendingChanges
+      summary: List the changes a publish would send
+      description: |
+        Returns the pending changes of one of your workbenches, ordered by path: the files a publish
+        would send upstream. Files already published, files pulled from upstream and changes under
+        the project's `Library` folder are not in it. The list is empty when a publish would have
+        nothing to send. The list is the project service's own, as it answered it.
+
+        A move comes as a `removed` entry at its source and an `added` one at its destination. A
+        `removed` entry also carries the `assetGuid` the path had and whether it was a folder, when
+        the project service could read them; a moved asset keeps its `assetGuid` at the destination.
+
+        When the project service is not running, the answer is `202` with no body: it is starting,
+        so send the same request again after `Retry-After`.
+      tags:
+        - Workbenches
+      parameters:
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. Without `cursor` and `limit` the whole list comes
+            in one answer, and an answer over 32 MiB fails with `500`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most items on one page. A value over 1000 counts as 1000. Without `limit` and
+            `cursor` the whole list comes in one answer, and an answer over 32 MiB fails with `500`,
+            so send `limit` and follow `nextCursor` when the list can be long.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: One page of pending changes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchPendingChangeList'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/publishes:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    post:
+      operationId: publishAssetPipelineWorkbench
+      summary: Publish a workbench
+      description: |
+        Publishes the changes committed to one of your workbenches to the branch it was created
+        from, attributed to you. The body is optional; without a `message` the project service
+        writes its own.
+
+        When the source branch has new changes the project service refuses the publish with
+        `publish_conflict` and nothing is created. Send `publishOnBranch: true` to publish the changes on a new branch
+        instead, named by `branchName` or, without one, `pr-` followed by the published revision. Send
+        the same `branchName` again to add to the branch that this workbench's last publish made, as
+        long as nothing else has been committed to it since.
+
+        A branch publish is cut from the workbench's last publish, or from the version it is in sync
+        with before any publish, so a second branch publish also carries the first one's changes.
+
+        Changes published on a branch count as published. A later publish sends nothing until the
+        workbench has new changes, and the source branch does not receive them: merge the branch
+        upstream to get them there. A publish with nothing to send makes no revision:
+        `publishedRevision` is the source branch revision the workbench is in sync with, and can be
+        empty. It has no `branchName`, even with `publishOnBranch: true`.
+
+        The answer is `200` after the publish is done, with the project service's answer as it wrote
+        it: `publishedRevision` is the revision the publish made, on the source branch or on the new
+        branch, which `branchName` then names. A publish with nothing to send is the exception, as
+        described above. When the project service is not running, the answer
+        is `202` with no body and nothing was published: it is starting, so send the same request
+        again after `Retry-After`.
+
+        A `400` with `cause.code` `invalid_request` means `branchName` is blank, is sent without
+        `publishOnBranch: true`, is not a valid branch name, or names the source branch. Send
+        `branchName` only with `publishOnBranch: true`, use a valid branch name, and don't name the
+        source branch.
+
+        A `409` carries the project service's answer in `cause`, and `cause.code` says which:
+
+        | `cause.code` | Meaning | What to do |
+        |---|---|---|
+        | `publish_gate_closed` | The workbench's head is still being validated. | Send it again after `Retry-After`. |
+        | `operation_in_progress` | Another publish of this workbench is running. | Send it again after `Retry-After`. |
+        | `transaction_open` | A write is open on the workbench, in `cause.body.transactionId`. | Wait for it to end, then send it again. |
+        | `publish_conflict` | The source branch has new changes and `publishOnBranch` was not set. Nothing was created. | Send the request again with `publishOnBranch: true`. |
+        | `branch_exists` | `branchName` names an existing branch that does not end at this workbench's last publish. | Choose another `branchName`. |
+
+        The answer comes when the publish ends. When the project service does not answer in time,
+        the answer is `500` with `retryable` `false`, because the publish may go on. Read the workbench
+        before you publish again.
+      tags:
+        - Workbenches
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishWorkbenchRequest'
+            example:
+              message: Add the rock prefab
+              publishOnBranch: true
+              branchName: rock-prefab
+      responses:
+        '200':
+          description: The workbench was published.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchPublish'
+              example:
+                publishedRevision: 4f2c1ab9e7d3560b8a1c9f42e6d708b3a5194c7e
+                workbenchRevision: '12'
+                branchName: rock-prefab
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: |
+            The project service refused the publish. Its answer is in `cause`.
+          headers:
+            Retry-After:
+              description: |
+                Seconds to wait before sending the same request again. Present only when `retryable`
+                is `true`: with `publish_gate_closed`, `operation_in_progress`, and `transaction_open`.
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - $ref: '#/components/schemas/GatewayProblem'
+              example:
+                type: urn:unity:asset-pipeline:problem:conflict
+                title: The current state of the resource does not allow this request.
+                status: 409
+                detail: The project service answered with an error. Its answer is in cause.
+                category: conflict
+                service: project-service
+                retryable: false
+                cause:
+                  status: 409
+                  code: publish_conflict
+                  body:
+                    status: 409
+                    code: publish_conflict
+                    disposition: repin
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/pulls:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    post:
+      operationId: pullAssetPipelineWorkbench
+      summary: Pull upstream changes into a workbench
+      description: |
+        Takes into one of your workbenches the changes its upstream branch gained since the
+        workbench was created, last pulled, or last published. Changes not published yet stay. A
+        file that changed on one side only merges. `onConflict` decides the files that changed on both sides:
+        `keepUpstream` takes the upstream's content, `keepWorkbench` keeps the workbench's. Without
+        it, the project service refuses the pull with `pull_conflict` when such files exist, and
+        nothing changes. The body is optional.
+
+        The answer comes when the pull is done:
+
+        - `202` with `Location` and the workbench: the pull took changes. `lastAction` is this pull,
+          `running` until the project service has processed the new head. Read the workbench at
+          `Location` after `Retry-After`. When the workbench cannot be read right after the pull,
+          the `202` has no body.
+        - `200` with the workbench: there was nothing to take. `lastAction` is this pull,
+          `succeeded`.
+        - `202` without `Location` and without a body: the project service was not running, and
+          nothing was pulled. It is starting. Send the same request again after `Retry-After`.
+
+        `lastAction.result.pull` is the project service's answer to the pull: `workbenchRevision` is
+        the workbench's head after it, `upstreamRevision` the upstream revision it now has.
+
+        Send `publishOnBranch: true` to publish the workbench's changes on a branch first, as the
+        publish does, and then pull discarding that publish from the workbench. `branchName` names
+        the branch. `lastAction.result.publish` is then the publish's answer. When the publish
+        fails, the answer is its error and nothing is pulled. When the pull then fails, the answer
+        is the pull's error, its `detail` names the branch, and `lastAction` is this pull,
+        `failed`. Sending the same request again is safe: the publish finds nothing new to send.
+        After a `500`, the pull might have happened. Read the workbench before you pull again.
+
+        A `409` carries the project service's answer in `cause`, and `cause.code` says which:
+
+        | `cause.code` | Meaning | What to do |
+        |---|---|---|
+        | `pull_conflict` | Files changed on both sides and `onConflict` was not set. Nothing changed. | Send it again with `onConflict`. |
+        | `publish_not_merged` | The workbench's last publish on a branch is not merged upstream yet. Nothing changed. | Merge that branch upstream, or send it again with `discardBranchPublish: true`. |
+        | `operation_in_progress` | Another create, publish or pull of this workbench is running. | Send it again after `Retry-After`. |
+        | `transaction_open` | A write is open on the workbench, in `cause.body.transactionId`. | Send it again after `Retry-After`. |
+        | `publish_gate_closed` | With `publishOnBranch: true` after a `pull_conflict`: the publish left the workbench's head being validated, so nothing was pulled. | Send the same request again after `Retry-After`. It is refused the same way until the workbench's `processing.outcome` is no longer `running`. |
+        | `project_directory_missing` | The pulled head has no `ProjectSettings/ProjectVersion.txt` in the project folder. The head may have moved: `cause.body.workbenchRevision` is the head now. | Fix the file upstream, then pull again with a new `Idempotency-Key`: the same key answers the same refusal. |
+        | `project_version_invalid` | The pulled head's `ProjectSettings/ProjectVersion.txt` declares no `m_EditorVersion`, or is too large to read. The head may have moved: `cause.body.workbenchRevision` is the head now. | Fix the file upstream, then pull again with a new `Idempotency-Key`: the same key answers the same refusal. |
+
+        A refusal that changed nothing leaves `lastAction` as it was. When the project service does
+        not answer, or answers `pull_outcome_unknown`, the answer is `500` because the pull might
+        have happened. With `pull_outcome_unknown`, `retryable` is `true` and `Retry-After` is set,
+        but read the workbench before you pull again, then pull with a new `Idempotency-Key`. A pull
+        that outlasts the request deadline answers the same `500`.
+
+        The conflicting files are not listed.
+      tags:
+        - Workbenches
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            A value you pick for one change you intend. Send it again unchanged when you retry.
+            A key belongs to you, one project, and one operation: the same value in another project or
+            operation is another key. This API keeps a key for up to 24 hours after your first request.
+            While it does, a request with the key gets you one of these answers:
+
+            - `409 idempotency_key_reused` when the path, query, or body differs from your first request.
+            - `409 idempotency_key_in_progress` while your first request runs.
+            - `409 idempotency_outcome_unknown` when your first request ended and this API kept no
+              answer for it, so it cannot tell whether it took effect. For the first 10 minutes after
+              your first request, you get `409 idempotency_key_in_progress` instead.
+            - The first answer again in every other case.
+
+            Some answers keep no key: a `202` without `Location`, or an error with `Retry-After`, when
+            this API knows your first request changed nothing. Your next request with the key then runs
+            as a new one.
+
+            Send 1 to 255 visible ASCII characters, bare or in one pair of double quotes.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 257
+            pattern: ^(?:"[!-~]{1,255}"|[!#-~][!-~]{0,254}|"|"[!-~]{0,253}[!#-~])$
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PullWorkbenchRequest'
+            example:
+              onConflict: keepUpstream
+      responses:
+        '200':
+          description: There was nothing to pull. The workbench, with this pull as `lastAction`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workbench'
+              example:
+                workbenchId: ps-wb-7f3a
+                name: rock-prefab
+                type: git
+                upstreamRepository: https://github.com/example/game.git
+                upstreamRevision: 4f2c1ab9e7d3560b8a1c9f42e6d708b3a5194c7e
+                vcsConnectionId: 0b6d1e9a-2f4c-4c1b-9a7e-3d5f8c2b1a60
+                state: ready
+                processing:
+                  outcome: succeeded
+                lastAction:
+                  operation: pullAssetPipelineWorkbench
+                  outcome: succeeded
+                  startedAt: '2026-11-11T10:00:00Z'
+                  finishedAt: '2026-11-11T10:00:00Z'
+                  result:
+                    pull:
+                      pulled: false
+                      workbenchRevision: '12'
+                      upstreamRevision: 4f2c1ab9e7d3560b8a1c9f42e6d708b3a5194c7e
+        '202':
+          description: |
+            The pull took changes, with `Location` and the workbench, or with `Location` and no body
+            when the workbench could not be read. Or nothing was pulled, with no `Location` and no
+            body: send the same request again after `Retry-After`.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workbench'
+              example:
+                workbenchId: ps-wb-7f3a
+                name: rock-prefab
+                type: git
+                upstreamRepository: https://github.com/example/game.git
+                upstreamRevision: 9d81e0c4b2a7f5361e8c0d94b7a2f6e1c3d5b809
+                vcsConnectionId: 0b6d1e9a-2f4c-4c1b-9a7e-3d5f8c2b1a60
+                state: ready
+                processing:
+                  outcome: running
+                lastAction:
+                  operation: pullAssetPipelineWorkbench
+                  outcome: running
+                  startedAt: '2026-11-11T10:00:00Z'
+                  result:
+                    pull:
+                      pulled: true
+                      workbenchRevision: '13'
+                      upstreamRevision: 9d81e0c4b2a7f5361e8c0d94b7a2f6e1c3d5b809
+                      previousRevision: '12'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: |
+            The pull was refused. A project service refusal is in `cause`; a refusal of the
+            `Idempotency-Key` has a top-level `code` and no `cause`.
+          headers:
+            Retry-After:
+              description: |
+                Seconds to wait before sending the same request again. Present only when `retryable`
+                is `true`: with `cause.code` `operation_in_progress`, `transaction_open`, or
+                `publish_gate_closed`, and with the code `idempotency_key_in_progress`.
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - $ref: '#/components/schemas/GatewayProblem'
+              example:
+                type: urn:unity:asset-pipeline:problem:conflict
+                title: The current state of the resource does not allow this request.
+                status: 409
+                detail: The project service answered with an error. Its answer is in cause.
+                category: conflict
+                service: project-service
+                retryable: false
+                cause:
+                  status: 409
+                  code: pull_conflict
+                  body:
+                    status: 409
+                    code: pull_conflict
+                    disposition: repin
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+    get:
+      operationId: listAssetPipelineWorkbenchRevisions
+      summary: List the revisions of a workbench
+      description: |
+        Returns the revisions of one of your workbenches' branch, newest first: who made each one,
+        when, its message, and whether the project service processed it. The list is the project
+        service's own, as it answered it. To see what a revision changed, call
+        `listAssetPipelineWorkbenchChanges` from its `parent` to it.
+
+        When the project service is not running, the answer is `202` with no body: it is starting,
+        so send the same request again after `Retry-After`.
+      tags:
+        - Workbenches
+      parameters:
+        - name: state
+          in: query
+          description: |
+            Only the revisions in this state. Repeat it for several states. Omit it for every
+            revision.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the previous page. Without `cursor` and `limit` the whole list comes
+            in one answer, and an answer over 32 MiB fails with `500`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: |
+            The most items on one page. A value over 1000 counts as 1000. Without `limit` and
+            `cursor` the whole list comes in one answer, and an answer over 32 MiB fails with `500`,
+            so send `limit` and follow `nextCursor` when the list can be long.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: One page of revisions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchRevisionList'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/revisions/{revision}/asset-guid:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: revision
+        in: path
+        required: true
+        description: The revision, a changeset number of the workbench's repository.
+        schema:
+          type: string
+    post:
+      operationId: getAssetPipelineWorkbenchRevisionAssetGuids
+      summary: Resolve asset paths to asset GUIDs at a revision
+      description: |
+        Resolves up to 500 asset paths to their asset GUIDs at one revision of one of your workbenches,
+        in one request that only reads. `results` has one entry per path, in the order sent, with the
+        path's `assetGuid`, or an `error` whose `code` is `not_found` when the revision has no asset
+        at that path. When the project service is not running, or the revision is not ready to read,
+        the answer is `202` with no body: send the same request again after `Retry-After`.
+      tags:
+        - Assets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetGuidBatchRequest'
+      responses:
+        '200':
+          description: One result per path, in the order sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetGuidBatch'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/revisions/{revision}/assets:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: revision
+        in: path
+        required: true
+        description: The revision, a changeset number of the workbench's repository.
+        schema:
+          type: string
+    post:
+      operationId: getAssetPipelineWorkbenchRevisionAssets
+      summary: Read assets by GUID at a revision
+      description: |
+        Reads up to 500 assets by GUID at one revision of one of your workbenches, in one request that
+        only reads. `results` has one entry per GUID, in the order sent. Each entry has the `asset`, or
+        an `error` whose `code` is `not_found` when the revision has no asset with that GUID. When the
+        project service is not running, or the revision is not ready to read, the answer is `202` with
+        no body: send the same request again after `Retry-After`.
+      tags:
+        - Assets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetBatchRequest'
+      responses:
+        '200':
+          description: One result per GUID, in the order sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetBatch'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/revisions/{revision}/validation:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: revision
+        in: path
+        required: true
+        description: The revision, a changeset number of the workbench's repository.
+        schema:
+          type: string
+    get:
+      operationId: getAssetPipelineWorkbenchRevisionValidation
+      summary: Get the validation state of a revision
+      description: |
+        Returns whether one revision of one of your workbenches compiles and imports cleanly in the
+        Unity Editor, as the project service reports it. This operation only reads: it never starts a
+        validation. While `state` is `pending`, read it again after `Retry-After`. A revision the
+        workbench does not have, or one not written as a plain changeset number, is the project
+        service's `404`, with its answer in `cause`. When the project service is not running, the
+        answer is `202` with no body: it is starting, so read again after `Retry-After`.
+      tags:
+        - Workbenches
+      responses:
+        '200':
+          description: The revision's validation state, as the project service reports it.
+          headers:
+            Retry-After:
+              description: Seconds to wait before reading it again. Only while `state` is `pending`.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevisionValidation'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /organizations/{organizationId}/projects/{projectId}/workbenches/{workbenchId}/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/organizationId.v1'
+      - $ref: '#/components/parameters/projectId.v1'
+      - name: workbenchId
+        in: path
+        required: true
+        description: The workbench's identifier.
+        schema:
+          type: string
+      - name: uploadId
+        in: path
+        required: true
+        description: |
+          A GUID you choose for the upload, such as `0f8fad5b-d9cb-469f-a165-70867728950e`. Use a new
+          one for each file.
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: writeAssetPipelineWorkbenchUpload
+      summary: Upload a large file
+      description: |
+        Uploads one file's bytes under an `uploadId` you choose: a new GUID for each file. Send them
+        as the body, as `application/octet-stream`, up to 28 MiB (29,360,128 bytes). Nothing is
+        committed: send the `uploadHandle` from the response in a `save` change of
+        `commitAssetPipelineWorkbenchChanges`.
+
+        The handle expires after 24 hours without use, and when the project service restarts. A
+        commit with an expired handle returns `400` and commits nothing: upload the file again and
+        send the new handle. Sending the same bytes again with the same `uploadId` is fine.
+        Different bytes sent with the same `uploadId` return `409`. An `uploadId` that is not a GUID
+        returns `400` with code `request_invalid`.
+        When the project service is not running, the answer is `202` with no body and nothing was
+        uploaded: it is starting, so send the same request again after `Retry-After`.
+
+        For a body over 28 MiB, the gateway returns `413`, or this API returns `400` with code
+        `file_too_large`.
+      tags:
+        - Files
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The file was uploaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkbenchUploadedFile'
+        '202':
+          $ref: '#/components/responses/NotReady'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A user's Unity access token, or a service account's stateless token.
+
+        A service account asks for a project token with
+        `POST https://services.api.unity.com/auth/v1/token-exchange?projectId=<projectId>`, and
+        sends its key as Basic auth. In staging the host is `staging.services.api.unity.com`. The
+        token lasts one hour. A token without a project, such as the one v2 of the exchange gives
+        by default, gets a `403`. The account
+        needs a project role that grants the operation's permission: `automation.project_jobs.read`
+        to read, `automation.project_pipelines.update` to change a workbench and
+        `automation.project_pipelines.delete` to delete one. A service account sees, changes and
+        deletes only the workbenches it created. It cannot list, create or remove connections, list
+        a connection's repositories or branches, or list every workbench: the gateway answers `401`
+        on those. This API attributes the workbenches and commits that a service account
+        creates to the organization owner.
+  schemas:
+    AssetListing:
+      type: object
+      description: One page of assets, in the project service's own shape.
+      required:
+        - workbenchVersion
+        - results
+      properties:
+        workbenchVersion:
+          type: string
+          description: The revision the list shows. It is the same on every page of one list.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetListItem'
+        nextCursor:
+          type: string
+          description: The cursor for the next page. Absent on the last page.
+    AssetListItem:
+      type: object
+      description: One file or folder, as the project service sent it.
+      properties:
+        path:
+          type: string
+          nullable: true
+          description: The full path of the asset, starting with `/`.
+        guid:
+          type: string
+          nullable: true
+          description: The asset's GUID, as Unity writes it in the asset's `.meta` file.
+        name:
+          type: string
+          nullable: true
+          description: The name of the file or folder.
+        type:
+          type: string
+          nullable: true
+          description: Whether the asset is a file or a folder.
+          x-extensible-enum:
+            - file
+            - folder
+    AssetGuidBatchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - paths
+      properties:
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: The asset paths to resolve, each starting with `/`.
+          items:
+            type: string
+    AssetGuidBatch:
+      type: object
+      description: The project service's answer, one entry per path, in the order sent.
+      properties:
+        results:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/AssetGuidBatchResult'
+    AssetGuidBatchResult:
+      type: object
+      description: Either `assetGuid` or `error`, never both.
+      properties:
+        assetGuid:
+          type: string
+          nullable: true
+          description: The asset GUID at the path.
+        error:
+          $ref: '#/components/schemas/BatchKeyError'
+    AssetBatchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - guids
+      properties:
+        guids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: The asset GUIDs to read.
+          items:
+            type: string
+    AssetBatch:
+      type: object
+      description: The project service's answer, one entry per GUID, in the order sent.
+      properties:
+        results:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/AssetBatchResult'
+    AssetBatchResult:
+      type: object
+      description: Either `asset` or `error`, never both.
+      properties:
+        asset:
+          $ref: '#/components/schemas/BatchAsset'
+        error:
+          $ref: '#/components/schemas/BatchKeyError'
+    BatchAsset:
+      type: object
+      additionalProperties: true
+      description: One file or folder, as the project service sent it.
+      properties:
+        guid:
+          type: string
+          nullable: true
+          description: The asset's GUID, as Unity writes it in the asset's `.meta` file.
+        path:
+          type: string
+          nullable: true
+          description: The full path of the asset, starting with `/`.
+        type:
+          type: string
+          nullable: true
+          description: Whether the asset is a file or a folder.
+          x-extensible-enum:
+            - file
+            - folder
+        name:
+          type: string
+          nullable: true
+          description: The file's name. Files only.
+        timestamp:
+          type: integer
+          format: int64
+          description: When the asset last changed, in seconds since the Unix epoch.
+        metafileHash:
+          type: string
+          nullable: true
+          description: A hash of the asset's `.meta` file.
+        fileHash:
+          type: string
+          nullable: true
+          description: A hash of the file's content. Files only.
+        fileSize:
+          type: integer
+          format: int64
+          nullable: true
+          description: The file's size in bytes. Files only.
+        children:
+          type: array
+          nullable: true
+          description: The folder's direct children, as the project service sent them. Folders only.
+          items:
+            type: object
+            additionalProperties: true
+    BatchKeyError:
+      type: object
+      description: Why one key has no result. The rest of the batch is unaffected.
+      properties:
+        code:
+          type: string
+          nullable: true
+          description: The project service's code for the failure.
+          x-extensible-enum:
+            - not_found
+        detail:
+          type: string
+          nullable: true
+          description: What went wrong, in English.
+    AssetReferences:
+      type: object
+      description: The assets one asset refers to directly.
+      required:
+        - workbenchVersion
+        - sourceRead
+        - references
+      properties:
+        workbenchVersion:
+          type: string
+          description: The revision the list shows.
+        sourceRead:
+          type: boolean
+          description: |
+            Whether the asset's own file was read. It is `false` for a folder and for a file Unity did not
+            save as text YAML.
+        references:
+          type: array
+          description: Each GUID the asset names, once, in the order the asset first names it.
+          items:
+            $ref: '#/components/schemas/AssetReference'
+    AssetReference:
+      type: object
+      description: One GUID an asset names.
+      required:
+        - guid
+        - status
+      properties:
+        guid:
+          type: string
+          description: The GUID, in lowercase.
+        status:
+          type: string
+          description: |
+            What the GUID is. `found`: an asset of the workbench, at `path`. `missing`: the project
+            service has no asset with this GUID at this revision, so the reference may be broken.
+            `built_in`: one of the resources Unity itself provides, which are not files of the project.
+            `not_resolved`: the GUID was not looked up, because only the first 500 GUIDs that are not
+            built in are looked up.
+          x-extensible-enum:
+            - found
+            - missing
+            - built_in
+            - not_resolved
+        path:
+          type: string
+          description: The full path of the asset, starting with `/`. Present only when `status` is `found`.
+    WorkbenchListing:
+      type: object
+      description: |
+        One page of the caller's workbenches. `projectService` is the state of the project
+        service that serves the reads: `ready` when it runs, `not_provisioned` when it is
+        stopped, `starting` while it starts, and `failed` when its last start failed. Nothing in
+        this API starts a `failed` project service again, so the reads that need it answer `503`.
+      required:
+        - projectService
+      properties:
+        projectService:
+          $ref: '#/components/schemas/ResourceState'
+        workbenches:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/WorkbenchSummary'
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            The cursor for the next page. Absent on the last page, and when the request was not
+            paged.
+    ProjectWorkbenchListing:
+      type: object
+      description: One page of the project's workbenches.
+      properties:
+        workbenches:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/WorkbenchSummary'
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            The cursor for the next page. Absent on the last page, and when the request was not
+            paged.
+    WorkbenchSummary:
+      type: object
+      required:
+        - type
+        - ready
+        - headReady
+      properties:
+        ready:
+          type: boolean
+          description: |
+            True when the workbench has a processed revision, the same condition as
+            `state: ready` on the workbench.
+        headReady:
+          type: boolean
+          description: |
+            True when the latest revision of the workbench is the one that is ready to read.
+            False while a newer revision is processed, and stays false if that revision fails:
+            read the workbench to see `processing`. Always false when `ready` is false.
+        workbenchId:
+          type: string
+          nullable: true
+          description: The workbench's identifier.
+        name:
+          type: string
+          nullable: true
+          description: The workbench's name, or `null` when none was set.
+        type:
+          type: string
+          description: The version control the workbench was created from.
+          x-extensible-enum:
+            - git
+            - uvcs
+        upstreamRepository:
+          type: string
+          nullable: true
+          description: The Git repository URL or the Unity Version Control repository name.
+        upstreamRevision:
+          type: string
+          nullable: true
+          description: |
+            The upstream revision the workbench was created at, last pulled to, or last published at.
+        vcsConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The version control connection, or `null` for an older workbench.
+        projectDirectory:
+          type: string
+          nullable: true
+          description: |
+            The repository folder that holds the workbench's Unity project, `""` for the repository
+            root. The API builds two lists from the version control server: the list of every workbench of
+            the project, and the caller's list when the project service isn't running, can't be reached
+            or answers `503`. On those two lists, `projectDirectory` is absent when the API doesn't know the folder for
+            that workbench.
+        upstreamBranch:
+          type: string
+          nullable: true
+          description: |
+            The branch the workbench was created from, or the tag when it was created at one. `null`
+            when none is recorded.
+        owner:
+          type: string
+          nullable: true
+          description: |
+            The user name the version control server records as the workbench's owner, the member's
+            e-mail on Unity Cloud. `null` when the server names none.
+        lastActivityAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the version control server last recorded activity on the workbench, in UTC. `null`
+            when it records none.
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the workbench was created, in UTC: when the version control server created its
+            repository. `null` when the server did not say. Absent on the two lists the API builds from
+            the version control server.
+    CreateWorkbenchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - branch
+      properties:
+        type:
+          type: string
+          description: The version control to create the workbench from.
+          enum:
+            - git
+            - uvcs
+        branch:
+          type: string
+          minLength: 1
+          description: The branch to create the workbench from.
+        repo:
+          type: string
+          nullable: true
+          description: The Git repository URL or the Unity Version Control repository name.
+        revision:
+          type: string
+          nullable: true
+          description: A revision of the branch to create the workbench from, instead of its head.
+        name:
+          type: string
+          nullable: true
+          description: The workbench's name.
+        vcsConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The version control connection.
+        projectDirectory:
+          type: string
+          nullable: true
+          description: |
+            The repository folder that holds the Unity project, relative to the repository root, such
+            as `Game` or `Projects/Game`. Omit it, or send `""`, when the project is at the root. One
+            trailing `/` is dropped, so `Game/` reads back as `Game`. The answer is
+            `400 invalid_request`, with the project service's reason in `cause`, for a folder that:
+
+            - begins with `/`, `/` alone included
+            - contains a backslash, a double quote (`"`) or a control character
+            - has a `.`, `..` or empty segment, such as `./Game`, `../Game` or `Game//Sub`
+            - contains `<`, `>`, `:`, `|`, `?` or `*`
+            - has a segment ending in `.` or a space, such as `Game.`
+            - has a segment named `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9` or `LPT1` to `LPT9`,
+              in any case and with or without an extension
+
+            To fix it, send the folder as forward-slash separated names relative to the repository
+            root.
+        editorVersion:
+          type: string
+          nullable: true
+          pattern: ^[0-9]+\.[0-9]+\.[0-9]+[abfp][0-9]+-[0-9a-f]{7,40}$
+          description: |
+            A development build of the Unity Editor that the workbench runs in place of the version
+            the project declares: a Unity version, `-` and the build's commit hash in 7 to 40
+            lowercase hex digits, such as `7000.0.0a20-1a2b3c4d5e6f`. Development builds are not
+            generally available. Only the staging environment accepts them, on a create that is
+            enabled for them and sends the dev release stage. Any other create that sends
+            `editorVersion` answers `400 invalid_request` naming it, as does a value of another
+            shape. To fix it, remove `editorVersion`.
+    Workbench:
+      type: object
+      description: |
+        One workbench and its state. `state` is `ready` after the project service has processed a
+        revision of the workbench, and it stays `ready` while a later revision is processed or
+        fails. It is `failed` when no revision was processed and the project service does not try
+        again by itself. `processing` says how the latest revision is going.
+      required:
+        - workbenchId
+        - type
+        - state
+        - processing
+      properties:
+        workbenchId:
+          type: string
+          description: The workbench's identifier.
+        name:
+          type: string
+          nullable: true
+          description: The workbench's name, or `null` when none was set.
+        type:
+          type: string
+          description: The version control the workbench was created from.
+          x-extensible-enum:
+            - git
+            - uvcs
+        upstreamRepository:
+          type: string
+          nullable: true
+          description: The Git repository URL or the Unity Version Control repository name.
+        upstreamRevision:
+          type: string
+          nullable: true
+          description: |
+            The upstream revision the workbench was created at, last pulled to, or last published at.
+        vcsConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The version control connection, or `null` for an older workbench.
+        projectDirectory:
+          type: string
+          nullable: true
+          description: |
+            The repository folder that holds the workbench's Unity project, `""` for the repository
+            root. `null` when the project service didn't report it, such as an older build of it.
+        editorVersion:
+          type: string
+          description: |
+            The Unity editor version the workbench records. Absent when the project service records
+            none, and on the answer to the create.
+        state:
+          $ref: '#/components/schemas/ResourceState'
+        processing:
+          $ref: '#/components/schemas/WorkbenchProcessing'
+        lastAction:
+          $ref: '#/components/schemas/LastAction'
+    WorkbenchRevisionList:
+      type: object
+      description: One page of a workbench's revisions.
+      required:
+        - head
+        - revisions
+      properties:
+        head:
+          type: string
+          description: The head revision of the workbench's branch.
+        validatedRevision:
+          type: string
+          nullable: true
+          description: |
+            The newest revision whose `state` is `validated`, whatever page or `state` was asked for.
+            Absent when there is none.
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkbenchRevision'
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            The cursor for the next, older page. Absent on the last page, and when the request was
+            not paged.
+    WorkbenchRevision:
+      type: object
+      description: One revision of a workbench's branch. Members that do not apply are absent.
+      required:
+        - revision
+        - message
+        - state
+      properties:
+        revision:
+          type: string
+          description: The revision.
+        parent:
+          type: string
+          nullable: true
+          description: The revision it was made on. Absent for the first revision.
+        author:
+          type: string
+          nullable: true
+          description: |
+            The account that committed it. A shared account says nothing about who made the change:
+            see `authorName`.
+        message:
+          type: string
+          description: The commit message, empty when none was given.
+        date:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it was committed.
+        authorName:
+          type: string
+          nullable: true
+          description: Who made the change, as the client that committed it said.
+        agent:
+          type: string
+          nullable: true
+          description: The AI agent that made the change on behalf of `authorName`.
+        state:
+          type: string
+          description: |
+            Where the project service is in processing it. `superseded` means a newer processed
+            revision covers it, and `pending` that it is still on it.
+          x-extensible-enum:
+            - validated
+            - superseded
+            - failed
+            - pending
+            - never_validated
+        validatedRevision:
+          type: string
+          nullable: true
+          description: The newest processed revision at or before this one.
+        supersededBy:
+          type: string
+          nullable: true
+          description: For `superseded`, the newer processed revision that covers it.
+        error:
+          allOf:
+            - $ref: '#/components/schemas/Problem'
+          description: |
+            For `failed`, why the revision failed, categorized as a workbench's `processing.error` is.
+            `cause.body` is the project service's own error, and `retryable` is true when `retry` is
+            `automatic`.
+        retry:
+          type: string
+          nullable: true
+          description: |
+            For `failed`. `automatic` when the project service tries the same revision again by
+            itself, `next_commit` when only a new commit can change the answer.
+          x-extensible-enum:
+            - automatic
+            - next_commit
+    WorkbenchChangeList:
+      type: object
+      description: One page of the files that changed between two revisions.
+      properties:
+        changes:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/WorkbenchChangedFile'
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            The cursor for the next page. Absent on the last page, and when the request was not
+            paged.
+    WorkbenchChangedFile:
+      type: object
+      description: One file that changed between two revisions.
+      properties:
+        path:
+          type: string
+          nullable: true
+          description: The file's path.
+        kind:
+          type: string
+          nullable: true
+          description: How it changed.
+          x-extensible-enum:
+            - added
+            - modified
+            - removed
+    WorkbenchPendingChangeList:
+      type: object
+      description: One page of the changes a publish would send.
+      properties:
+        changes:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/WorkbenchPendingChange'
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            The cursor for the next page. Absent on the last page, and when the request was not
+            paged.
+    WorkbenchPendingChange:
+      type: object
+      description: One change a publish would send.
+      properties:
+        path:
+          type: string
+          nullable: true
+          description: The file's repository path.
+        kind:
+          type: string
+          nullable: true
+          description: How it changed.
+          x-extensible-enum:
+            - added
+            - modified
+            - removed
+        assetGuid:
+          type: string
+          nullable: true
+          description: |
+            On a `removed` entry, the asset GUID the path had. Absent when the project service could
+            not read it, and on other kinds.
+        isFolder:
+          type: boolean
+          nullable: true
+          description: |
+            On a `removed` entry, whether the path was a folder. Absent when the project service
+            could not read it, and on other kinds.
+    WorkbenchProcessing:
+      type: object
+      description: |
+        How the project service is processing the workbench's latest revision.
+      required:
+        - outcome
+      properties:
+        outcome:
+          $ref: '#/components/schemas/LastActionOutcome'
+        error:
+          allOf:
+            - $ref: '#/components/schemas/Problem'
+          description: |
+            Why the latest revision failed, present exactly when `outcome` is `failed`. `cause.body`
+            is the project service's own error. `retryable` is `true` when the project service tries
+            the revision again by itself, and `detail` says what to do next.
+    RevisionValidation:
+      type: object
+      description: |
+        One revision's validation state, as the project service reports it. Members that do not apply
+        to `state` are left out.
+      required:
+        - revision
+        - state
+      properties:
+        revision:
+          type: string
+          description: The revision, as you sent it.
+        state:
+          type: string
+          description: |
+            `validated`: this revision compiled and imported cleanly. `superseded`: a newer revision,
+            `supersededBy`, was validated and covers this one. `failed`: the validation of this
+            revision failed, and `error` says why. `pending`: a validation is expected to report on it.
+            `never_validated`: it has no result and none will run, because it is not the head.
+          x-extensible-enum:
+            - validated
+            - superseded
+            - failed
+            - pending
+            - never_validated
+        validatedRevision:
+          type: string
+          nullable: true
+          description: The newest validated revision at or before this one, the one to read meanwhile.
+        supersededBy:
+          type: string
+          nullable: true
+          description: The validated revision that covers this one. Only when `state` is `superseded`.
+        error:
+          type: object
+          additionalProperties: true
+          description: |
+            Why the validation failed, as the project service wrote it: the stage it failed at, the
+            compiler and import diagnostics, and an excerpt of the Unity Editor log. Only when `state`
+            is `failed`.
+        retry:
+          type: string
+          nullable: true
+          description: |
+            What can change a `failed` answer. `next_commit`: only a new commit. `automatic`: the
+            project service validates the revision again by itself.
+          x-extensible-enum:
+            - automatic
+            - next_commit
+        pending:
+          type: object
+          additionalProperties: true
+          description: |
+            How far the pending validation has gone. `phase` is `queued`, `waiting_for_worker` or
+            `running`. Only when `state` is `pending`.
+        importDiagnostics:
+          type: object
+          additionalProperties: true
+          description: |
+            What the validation reported without failing: importer errors and warnings, which never
+            fail a validation.
+    AssetImport:
+      type: object
+      description: |
+        The project service's import manifest for one asset. Only `artifacts` is always present; the
+        metadata members are present when `metadataStatus` is `ok`.
+      required:
+        - artifacts
+      properties:
+        importResultId:
+          type: string
+          nullable: true
+          description: The import result's identifier.
+        artifacts:
+          type: array
+          description: |
+            The names of the artifacts the import produced, each readable with
+            `getAssetPipelineAssetImportArtifact`. The one named `""` is the primary artifact, read with
+            `getAssetPipelineAssetImportPrimaryArtifact`, because a path cannot carry an empty name.
+          items:
+            type: string
+        assetType:
+          type: integer
+          format: int32
+          nullable: true
+          description: The imported asset's runtime class ID.
+        importerNativeType:
+          type: integer
+          format: int32
+          nullable: true
+          description: The native importer's type ID.
+        importerScriptedType:
+          type: string
+          nullable: true
+          description: The scripted importer's type hash, empty when the importer is not scripted.
+        files:
+          type: array
+          nullable: true
+          description: One entry per artifact, in the order of `artifacts`.
+          items:
+            type: object
+            additionalProperties: true
+        importedAssetMetaInfo:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Per-object metadata of the imported asset.
+        metadataStatus:
+          type: string
+          nullable: true
+          description: Whether the metadata members are present.
+          x-extensible-enum:
+            - ok
+            - absent
+            - decode_refused
+      additionalProperties: true
+    ResourceState:
+      type: string
+      description: |
+        The state of a resource. `starting` and `stopping` are still changing, so read the
+        resource again after `Retry-After`. What `ready` means is the resource's own. Treat a
+        value not listed here as still changing.
+      x-extensible-enum:
+        - not_provisioned
+        - starting
+        - ready
+        - stopping
+        - failed
+    LastActionOutcome:
+      type: string
+      x-extensible-enum:
+        - running
+        - succeeded
+        - failed
+    LastAction:
+      type: object
+      description: |
+        What the last operation on the resource did. Absent until one acts on it, and on another
+        user's workbench, where it shows only your own operations.
+      required:
+        - operation
+        - outcome
+        - startedAt
+      properties:
+        operation:
+          type: string
+          description: The operationId of the operation.
+        outcome:
+          $ref: '#/components/schemas/LastActionOutcome'
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          description: Absent while the operation runs.
+        error:
+          type: object
+          description: The error document, present exactly when `outcome` is `failed`.
+        result:
+          type: object
+          description: |
+            What the project service answered to the operation, when it answered. Only on a pull.
+          properties:
+            pull:
+              type: object
+              additionalProperties: true
+              description: |
+                The project service's answer to the pull, as it wrote it. Absent when the pull
+                failed.
+              properties:
+                pulled:
+                  type: boolean
+                  description: '`true` when the pull took changes.'
+                workbenchRevision:
+                  type: string
+                  description: The workbench's head after the pull.
+                upstreamRevision:
+                  type: string
+                  description: The upstream revision the workbench has after the pull.
+                previousRevision:
+                  type: string
+                  nullable: true
+                  description: The workbench's head before the pull.
+            publish:
+              allOf:
+                - $ref: '#/components/schemas/WorkbenchPublish'
+              description: The answer to the publish, only with `publishOnBranch` true.
+    Problem:
+      type: object
+      description: |
+        An error of this API. It sorts the error into a category and never replaces what a service
+        answered: that answer is in `cause`.
+      required:
+        - type
+        - title
+        - status
+        - category
+        - service
+        - retryable
+      properties:
+        type:
+          type: string
+          description: |
+            Identifies the category: `urn:unity:asset-pipeline:problem:` followed by `category`.
+            One per category, and it never changes for a category.
+          example: urn:unity:asset-pipeline:problem:not_found
+        title:
+          type: string
+          description: The category in words. The same for every error of that category.
+        status:
+          type: integer
+          description: The HTTP status, which the category decides.
+        detail:
+          type: string
+          description: What happened, in words, for a person to read.
+        category:
+          type: string
+          description: |
+            What kind of error this is. The list can grow, so fall back to the HTTP status for a
+            value you do not know.
+          x-extensible-enum:
+            - invalid_request
+            - not_found
+            - conflict
+            - failed
+            - unavailable
+            - quota
+            - forbidden
+        service:
+          type: string
+          description: |
+            Who the error is about. `broker` means that no service behind this API answered, or
+            that this API decided on its own.
+          x-extensible-enum:
+            - broker
+            - project-service
+            - upa
+            - uvcs
+            - uba
+            - integration-manager
+        code:
+          type: string
+          description: |
+            This API's own code, on an error it decided on its own. Only when `service` is `broker`,
+            and not on every such error.
+        retryable:
+          type: boolean
+          description: '`true` when the same request can succeed later.'
+        cause:
+          $ref: '#/components/schemas/ProblemCause'
+        errors:
+          type: array
+          description: The fields an invalid request got wrong. On every `invalid_request`, and only there.
+          items:
+            $ref: '#/components/schemas/ProblemFieldError'
+        workbenches:
+          type: array
+          description: |
+            The workbenches that use the connection. Only on `connection_in_use`, ordered by
+            `workbenchId`.
+          items:
+            type: object
+            required:
+              - workbenchId
+              - name
+            properties:
+              workbenchId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              status:
+                type: string
+                nullable: true
+                description: |
+                  The workbench's status as the Plastic server sends it, or `null` when it sends none.
+                  The list can grow, so do not fail on a value you do not know.
+                x-extensible-enum:
+                  - Published
+                  - Verified
+                  - Dirty
+        requestId:
+          type: string
+          description: The request's identifier, added by the gateway. Quote it when you report an error.
+    ProblemCause:
+      type: object
+      description: |
+        What the service behind this API answered, as it answered it. Absent when no service
+        answered.
+      required:
+        - status
+      properties:
+        status:
+          type: integer
+          description: The status the service answered with.
+        code:
+          type: string
+          description: The service's own error code, when it sent one.
+        body:
+          type: object
+          additionalProperties: true
+          description: |
+            The project service's or Integration Manager's own error document, as it arrived. Left
+            out when it is larger than 64 KiB, and never sent for any other service.
+    GatewayProblem:
+      type: object
+      description: |
+        An error the gateway in front of this API wrote itself, before the request reached the API.
+        It has a numeric `code` and no `category`, which is how it differs from a `Problem`.
+      required:
+        - status
+        - code
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: integer
+          description: The gateway's own error code.
+        requestId:
+          type: string
+          description: The request's identifier. Quote it when you report an error.
+    ProblemFieldError:
+      type: object
+      required:
+        - field
+      properties:
+        field:
+          type: string
+          description: The name of a field the request got wrong.
+    CommitWorkbenchChangesRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - changes
+      properties:
+        message:
+          type: string
+          nullable: true
+          description: |
+            A message for the commit, of up to 4096 UTF-16 characters. The project service keeps it
+            as the revision's message.
+        changes:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: The changes, applied in this order.
+          items:
+            $ref: '#/components/schemas/WorkbenchChange'
+    WorkbenchChange:
+      type: object
+      additionalProperties: false
+      description: |
+        One change. A `save` takes `uploadHandle`, a `move` takes `to`, a `folder` takes only `path`, and
+        a change does not take the member of another type.
+      required:
+        - type
+        - path
+      properties:
+        type:
+          type: string
+          enum:
+            - save
+            - delete
+            - move
+            - folder
+        path:
+          type: string
+          description: |
+            The file's path in the workbench, such as `Assets/Textures/rock.png`, or the folder's path
+            on a `folder`, such as `Assets/Textures/Rocks`. No part of it can
+            be empty, `.` or `..`. It can't contain `\` or a control character, and it has at most
+            1024 characters.
+        uploadHandle:
+          type: string
+          description: The `uploadHandle` that `writeAssetPipelineWorkbenchUpload` returned. Only on a `save`.
+        to:
+          type: string
+          description: The file's new path, under the same rules as `path`. Only on a `move`.
+    WorkbenchCommit:
+      type: object
+      required:
+        - revisionId
+        - noNewRevision
+      properties:
+        revisionId:
+          type: string
+          description: The revision the commit made, or the one that already had the changes.
+        noNewRevision:
+          type: boolean
+          description: '`true` when the changes changed nothing, so no revision was made.'
+    PublishWorkbenchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        message:
+          type: string
+          nullable: true
+          description: A message for the publish. Empty or absent, the project service writes its own.
+        publishOnBranch:
+          type: boolean
+          nullable: true
+          description: |
+            Publish the changes on a new branch instead of the source branch. Without it, a source
+            branch that has new changes refuses the publish with `publish_conflict`.
+        branchName:
+          type: string
+          nullable: true
+          description: |
+            The name of the branch to publish on. Only with `publishOnBranch: true`, and not blank.
+            Absent, the project service names it `pr-` followed by the published revision. Send the
+            same name again to add to the branch that this workbench's last publish made, as long as
+            nothing else has been committed to it since. For any other existing branch, the project
+            service answers `branch_exists`. Choose another name.
+    PullWorkbenchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        onConflict:
+          type: string
+          nullable: true
+          description: |
+            What to keep of a file that changed on both sides. Absent, a pull with such files is
+            refused with `pull_conflict`.
+          enum:
+            - keepUpstream
+            - keepWorkbench
+            - null
+        discardBranchPublish:
+          type: boolean
+          nullable: true
+          description: |
+            Pull even though the workbench's last publish on a branch is not merged upstream,
+            discarding that publish from the workbench. Not `false` with `publishOnBranch: true`.
+        publishOnBranch:
+          type: boolean
+          nullable: true
+          description: |
+            Publish the workbench's changes on a branch first, then pull discarding that publish.
+        branchName:
+          type: string
+          nullable: true
+          description: |
+            The branch to publish on, as in the publish. Only with `publishOnBranch: true`.
+    WorkbenchPublish:
+      type: object
+      additionalProperties: true
+      description: The project service's answer to the publish, as it wrote it.
+      properties:
+        publishedRevision:
+          type: string
+          nullable: true
+          description: |
+            The revision the publish made, on the source branch or on `branchName`. A publish with
+            nothing to send makes no revision: `publishedRevision` is the source branch revision the
+            workbench is in sync with, and can be empty. It has no `branchName`, even with
+            `publishOnBranch: true`.
+        workbenchRevision:
+          type: string
+          nullable: true
+          description: The workbench revision the publish sent, which is its head before the publish.
+        branchName:
+          type: string
+          nullable: true
+          description: The branch the changes landed on, when it is not the source branch. Absent otherwise.
+    WorkbenchUploadedFile:
+      type: object
+      required:
+        - uploadHandle
+        - byteCount
+        - sha256
+      properties:
+        uploadHandle:
+          type: string
+          description: What a save in `commitAssetPipelineWorkbenchChanges` sends as `uploadHandle`.
+        byteCount:
+          type: integer
+          format: int64
+          description: The number of bytes received.
+        sha256:
+          type: string
+          description: The SHA-256 of the bytes received, as 64 lowercase hexadecimal characters.
+    EditorVersionListing:
+      type: object
+      required:
+        - editorVersions
+      properties:
+        editorVersions:
+          type: array
+          description: Editor versions such as `6000.7.0f1`, newest first.
+          items:
+            type: string
+    ConnectionListing:
+      type: object
+      description: One page of the project's connections, as Integration Manager lists them.
+      required:
+        - results
+        - next
+      properties:
+        results:
+          type: array
+          description: The connections on this page, the organization's shared ones included.
+          items:
+            $ref: '#/components/schemas/Connection'
+        next:
+          type: string
+          nullable: true
+          description: The `next` to send for the following page. `null` on the last page.
+    RepositoryListing:
+      type: object
+      description: One page of the repositories a connection reaches, as Integration Manager lists them.
+      required:
+        - results
+        - next
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Repository'
+        next:
+          type: string
+          nullable: true
+          description: The `next` to send for the following page. `null` on the last page.
+    Repository:
+      type: object
+      required:
+        - name
+        - fullName
+        - defaultBranch
+        - isPrivate
+      properties:
+        name:
+          type: string
+          description: |
+            The repository's own name, without its owner or group, and the one
+            `listAssetPipelineRepositoryBranches` takes. For a GitLab project it is the last segment of
+            its path.
+        fullName:
+          type: string
+          description: |
+            The repository's name with where it lives: `owner/repo` on GitHub,
+            `group[/subgroup]/project` on GitLab, `repo@server` on Unity Version Control.
+        defaultBranch:
+          type: string
+          nullable: true
+          description: The repository's default branch. `null` when the provider reports none, as for an empty repository.
+        isPrivate:
+          type: boolean
+    BranchListing:
+      type: object
+      description: One page of a repository's branches, as Integration Manager lists them.
+      required:
+        - results
+        - next
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Branch'
+        next:
+          type: string
+          nullable: true
+          description: The `next` to send for the following page. `null` on the last page.
+    Branch:
+      type: object
+      required:
+        - name
+        - isProtected
+      properties:
+        name:
+          type: string
+        isProtected:
+          type: boolean
+          description: Whether the provider protects the branch. Always `false` for Unity Version Control.
+    Connection:
+      description: |
+        A connection, as Integration Manager answers it. `providerType` says which of the shapes it
+        is. The credential it was created with is never part of it. `anyOf`, not `oneOf`: every
+        shape also matches `GenericConnection`, and `providerType` is what tells them apart.
+      anyOf:
+        - $ref: '#/components/schemas/GitHubConnection'
+        - $ref: '#/components/schemas/UvcsConnection'
+        - $ref: '#/components/schemas/GitLabConnection'
+        - $ref: '#/components/schemas/GenericConnection'
+      discriminator:
+        propertyName: providerType
+        mapping:
+          GitHub: '#/components/schemas/GitHubConnection'
+          Uvcs: '#/components/schemas/UvcsConnection'
+          GitLab: '#/components/schemas/GitLabConnection'
+          Generic: '#/components/schemas/GenericConnection'
+    ConnectionCommon:
+      type: object
+      description: The members every connection has.
+      required:
+        - providerType
+        - connectionId
+        - organizationId
+        - projectId
+        - scope
+        - created
+        - createdBy
+        - updated
+        - updatedBy
+      properties:
+        providerType:
+          type: string
+          description: The provider the connection points at.
+          x-extensible-enum:
+            - GitHub
+            - Uvcs
+            - GitLab
+            - Generic
+        connectionId:
+          type: string
+          format: uuid
+          description: The connection's identifier.
+        organizationId:
+          type: string
+          description: The organization that owns the connection.
+        projectId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The project that owns the connection, or `null` when it is shared across the organization.
+        scope:
+          type: string
+          description: Whether the connection is shared across the organization or belongs to one project.
+          x-extensible-enum:
+            - Organization
+            - Project
+        created:
+          type: string
+          format: date-time
+          description: When the connection was created, in UTC.
+        createdBy:
+          type: string
+          description: The user who created the connection.
+        updated:
+          type: string
+          format: date-time
+          description: When the connection was last updated, in UTC.
+        updatedBy:
+          type: string
+          description: The user who last updated the connection.
+        revoked:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the connection was revoked, in UTC. Absent when it is not revoked.
+        revokedBy:
+          type: string
+          nullable: true
+          description: The user who revoked the connection. Absent when it is not revoked.
+        locked:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the connection was locked, in UTC. Absent when it is not locked.
+        lockedBy:
+          type: string
+          nullable: true
+          description: The user who locked the connection. Absent when it is not locked.
+    GitHubConnection:
+      description: A connection to a GitHub repository or organization.
+      allOf:
+        - $ref: '#/components/schemas/ConnectionCommon'
+        - type: object
+          required:
+            - providerHost
+            - target
+            - targetType
+            - nodeId
+            - cloneUrl
+            - sshUrl
+          properties:
+            providerHost:
+              type: string
+              description: The GitHub host, such as `api.github.com`.
+            target:
+              type: string
+              description: The repository, `owner/repo`, or the organization's login.
+            targetType:
+              type: string
+              description: Whether the connection targets one repository or a whole organization.
+              x-extensible-enum:
+                - Repository
+                - Organization
+            nodeId:
+              type: string
+              nullable: true
+              description: The repository's or organization's GitHub `node_id`.
+            cloneUrl:
+              type: string
+              nullable: true
+              description: The repository's HTTPS clone URL. `null` for an organization.
+            sshUrl:
+              type: string
+              nullable: true
+              description: The repository's SSH clone URL. `null` for an organization.
+    UvcsConnection:
+      description: A connection to a Unity Version Control repository or server.
+      allOf:
+        - $ref: '#/components/schemas/ConnectionCommon'
+        - type: object
+          required:
+            - providerHost
+            - target
+            - targetType
+            - uvcsEnvironment
+            - authType
+            - encryptionAlgorithm
+          properties:
+            providerHost:
+              type: string
+              description: The host, such as `services.unity.com`, or `host:port` for a self-hosted server.
+            target:
+              type: string
+              description: |
+                The repository, `repo@org@cloud`, or the server, `org@cloud`. Self-hosted,
+                `[repo@][ssl:]host:port`.
+            targetType:
+              type: string
+              description: Whether the connection targets one repository or a whole server.
+              x-extensible-enum:
+                - Repository
+                - Server
+            uvcsEnvironment:
+              type: string
+              nullable: true
+              description: The environment the credential belongs to, or `null` for a self-hosted server.
+              x-extensible-enum:
+                - prd
+                - stg
+            authType:
+              type: string
+              description: The working mode the credential belongs to.
+              x-extensible-enum:
+                - UPWorkingMode
+                - LDAPWorkingMode
+                - SSOWorkingMode
+            encryptionAlgorithm:
+              type: string
+              nullable: true
+              description: The cipher the repository is encrypted with, or `null` when it is not encrypted.
+              x-extensible-enum:
+                - AES128
+                - AES192
+                - AES256
+    GitLabConnection:
+      description: A connection to a GitLab project or group.
+      allOf:
+        - $ref: '#/components/schemas/ConnectionCommon'
+        - type: object
+          required:
+            - providerHost
+            - target
+            - targetType
+          properties:
+            providerHost:
+              type: string
+              description: The GitLab host, such as `gitlab.com`.
+            target:
+              type: string
+              description: The project's or group's full path.
+            targetType:
+              type: string
+              description: Whether the connection targets a project or a group.
+              x-extensible-enum:
+                - Project
+                - Group
+            gitlabProjectId:
+              type: integer
+              format: int64
+              nullable: true
+              description: The project's numeric GitLab ID. Absent for a group.
+            gitlabGroupId:
+              type: integer
+              format: int64
+              nullable: true
+              description: The group's numeric GitLab ID. Absent for a project.
+            cloneUrl:
+              type: string
+              nullable: true
+              description: The project's HTTPS clone URL. Absent for a group.
+            sshUrl:
+              type: string
+              nullable: true
+              description: The project's SSH clone URL. Absent for a group.
+    GenericConnection:
+      description: A credential stored against a target, with nothing checked about either.
+      allOf:
+        - $ref: '#/components/schemas/ConnectionCommon'
+        - type: object
+          required:
+            - target
+          properties:
+            target:
+              type: string
+              description: What the connection points at, exactly as it was sent.
+    CreateConnectionRequest:
+      description: |
+        Integration Manager's request to create a connection. `providerType` says which of the
+        shapes it is. A member the shape needs and the request lacks returns `400`, with that member
+        in `errors`. The value a member carried is never sent back, because it may be a credential.
+      oneOf:
+        - $ref: '#/components/schemas/CreateGitHubConnectionRequest'
+        - $ref: '#/components/schemas/CreateUvcsConnectionRequest'
+        - $ref: '#/components/schemas/CreateGitLabConnectionRequest'
+        - $ref: '#/components/schemas/CreateGenericConnectionRequest'
+      discriminator:
+        propertyName: providerType
+        mapping:
+          GitHub: '#/components/schemas/CreateGitHubConnectionRequest'
+          Uvcs: '#/components/schemas/CreateUvcsConnectionRequest'
+          GitLab: '#/components/schemas/CreateGitLabConnectionRequest'
+          Generic: '#/components/schemas/CreateGenericConnectionRequest'
+    CreateGitHubConnectionRequest:
+      type: object
+      description: A GitHub connection. `credential` is a personal access token.
+      required:
+        - providerType
+        - credential
+        - providerHost
+        - target
+      properties:
+        providerType:
+          type: string
+          enum:
+            - GitHub
+        credential:
+          type: string
+          description: A personal access token. Checked against GitHub before it is stored.
+        providerHost:
+          type: string
+          description: |
+            The GitHub host, such as `api.github.com`, or a GitHub Enterprise Server's web host.
+            `github.com` is refused.
+          example: api.github.com
+        target:
+          type: string
+          description: An organization's login. A single repository, `owner/repo`, is refused with `UIM0309`.
+          example: unity-technologies
+    CreateUvcsConnectionRequest:
+      type: object
+      description: |
+        A Unity Version Control connection. `credential` is a token, or, for `UPWorkingMode` and
+        `LDAPWorkingMode`, a token or a password.
+      required:
+        - providerType
+        - credential
+        - authType
+        - target
+      properties:
+        providerType:
+          type: string
+          enum:
+            - Uvcs
+        credential:
+          type: string
+          description: A token, or a password for `UPWorkingMode` and `LDAPWorkingMode`. Checked before it is stored.
+        authType:
+          type: string
+          description: The working mode the credential belongs to.
+          enum:
+            - UPWorkingMode
+            - LDAPWorkingMode
+            - SSOWorkingMode
+        target:
+          type: string
+          description: |
+            The organization, `org@cloud`, to connect every repository in it. Self-hosted, the server,
+            `[ssl:]host:port`. A single repository, `repo@org@cloud` or `repo@[ssl:]host:port`, is
+            refused with `UIM0309`.
+          example: example-org@cloud
+        providerHost:
+          type: string
+          nullable: true
+          description: |
+            The host, such as `services.unity.com`. When omitted, the host of `uvcsEnvironment`.
+            For a self-hosted server, the target's `host:port`.
+        uvcsEnvironment:
+          type: string
+          nullable: true
+          description: The environment the credential belongs to. Not allowed for a self-hosted server.
+          enum:
+            - prd
+            - stg
+            - null
+        user:
+          type: string
+          nullable: true
+          description: The user the credential belongs to. Required for a self-hosted server.
+        encryptionAlgorithm:
+          type: string
+          nullable: true
+          description: The cipher an encrypted repository is encrypted with. Send it with `encryptionKey`.
+          enum:
+            - AES128
+            - AES192
+            - AES256
+            - null
+        encryptionKey:
+          type: string
+          nullable: true
+          description: The key an encrypted repository is encrypted with. Send it with `encryptionAlgorithm`.
+    CreateGitLabConnectionRequest:
+      type: object
+      description: A GitLab connection. `credential` is a token with the `api` scope.
+      required:
+        - providerType
+        - credential
+        - providerHost
+        - target
+      properties:
+        providerType:
+          type: string
+          enum:
+            - GitLab
+        credential:
+          type: string
+          description: A token for that GitLab instance with the `api` scope. Checked before it is stored.
+        providerHost:
+          type: string
+          description: The GitLab host, such as `gitlab.com`.
+          example: gitlab.com
+        target:
+          type: string
+          description: |
+            The full path of a group or subgroup, such as `group/subgroup`. A single project is
+            refused with `UIM0309`.
+          example: unity-technologies/tools
+    CreateGenericConnectionRequest:
+      type: object
+      description: A credential stored against a target, with nothing checked about either.
+      required:
+        - providerType
+        - credential
+        - target
+      properties:
+        providerType:
+          type: string
+          enum:
+            - Generic
+        credential:
+          type: string
+          description: Any secret. Stored without a check.
+        target:
+          type: string
+          description: |
+            What the connection points at. Never parsed or used. Anyone who can list the project's
+            connections can read it, so it must not hold a secret.
+          example: https://jenkins.example.com/job/build
+  headers:
+    ETag:
+      description: |
+        The project service's tag for a search page, as it sent it. A folder page has none.
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds to wait before asking again.
+      schema:
+        type: integer
+    Location:
+      description: |
+        The resource's own read, as a path under the server URL.
+      schema:
+        type: string
+  responses:
+    NotReady:
+      description: |
+        Not ready. Nothing was created: send the same request again after `Retry-After`.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+    Error:
+      description: |
+        An error, as a problem document (RFC 9457). This API writes a `Problem`, where `category`
+        says what kind of error it is and decides the status, and `Retry-After` comes with every
+        error whose `retryable` is `true`. The gateway in front of it writes a `GatewayProblem` for
+        the errors it answers itself, such as its own 401, 403, 404, 413 and 429.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/Problem'
+              - $ref: '#/components/schemas/GatewayProblem'
+    Unavailable:
+      description: |
+        A service this operation needs did not answer. `Retry-After` says when to ask again.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/Problem'
+              - $ref: '#/components/schemas/GatewayProblem'
+  parameters:
+    organizationId.v1:
+      name: organizationId
+      in: path
+      description: Genesis ID of the organization
+      required: true
+      schema:
+        type: string
+    projectId.v1:
+      name: projectId
+      in: path
+      description: The project's [Project ID](https://docs.unity.com/ugs-overview/manual/managing-unity-projects)
+      required: true
+      schema:
+        type: string
+        format: uuid
+security:
+  - bearerAuth: []
+tags:
+  - name: Assets
+    description: |
+      The assets in a workbench.
+  - name: Workbenches
+    description: |
+      Workbenches in a project.
+  - name: Previews
+    description: |
+      Previews of the assets in a workbench: images, 3D models, and Unity content archives.
+  - name: Files
+    description: |
+      Saving, deleting, and moving files in a workbench. Every change is a commit to the
+      workbench's branch.
+  - name: Connections
+    description: |
+      The project's connections to its repositories, stored by Integration Manager, a Unity
+      service. A connection's credential is never returned.
+  - name: Editor versions
+    description: |
+      The Unity editor versions a project service can run with.
