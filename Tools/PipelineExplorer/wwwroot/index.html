@@ -11,45 +11,32 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <!-- Top configuration: who and what the examples work on. -->
-  <header class="config">
-    <div class="config-row">
-      <div class="brand">
-        <svg width="17" height="18" viewBox="0 0 46.236 49.767" aria-hidden="true"><path d="M44.458 10.299l1.778 1.027v21.667l-7.111-3.958v-9.646l-12.497 6.871v13.466l8.629-4.705 7.351 4.094-17.834 9.718-1.711.934-1.709-.944L3.587 38.997l7.35-4.063 8.58 4.747V26.253L7.111 19.403v9.524L0 32.858V11.326l1.778-1.027L19.521.038v8.215l-8.74 5.053 12.295 6.791 12.362-6.798-8.806-5.087V0z" fill="currentColor"/></svg>
-        Pipeline Explorer
-      </div>
-      <label class="field-inline"><span>Org</span>
-        <input id="org" size="14" placeholder="numeric org id" title="Your org's numeric id">
-      </label>
-      <button id="loadOrg" class="btn small">Load</button>
-      <span id="orgName" class="muted small"></span>
-      <label class="field-inline"><span>Project</span><select id="projectSel"></select></label>
-      <span class="grow"></span>
-      <button id="service" class="pill" title="Project service">project service …</button>
-      <button id="startService" class="btn small">Start service</button>
-      <button id="token" class="pill" title="Paste a bearer token">no token</button>
-      <button id="changeToken" class="btn small" title="Paste a new bearer token (saved encrypted for your Windows account)">Bearer token…</button>
-      <button id="reload" class="btn small ghost" title="Re-read .env">Reload config</button>
+  <!-- The example tabs, then the branch and workbench the example works on (each example remembers its own;
+       Compare has a pair of its own, over its viewers). Everything that sets the app up is in the Configuration tab. -->
+  <div class="tabrow">
+    <div class="brand">
+      <svg width="17" height="18" viewBox="0 0 46.236 49.767" aria-hidden="true"><path d="M44.458 10.299l1.778 1.027v21.667l-7.111-3.958v-9.646l-12.497 6.871v13.466l8.629-4.705 7.351 4.094-17.834 9.718-1.711.934-1.709-.944L3.587 38.997l7.35-4.063 8.58 4.747V26.253L7.111 19.403v9.524L0 32.858V11.326l1.778-1.027L19.521.038v8.215l-8.74 5.053 12.295 6.791 12.362-6.798-8.806-5.087V0z" fill="currentColor"/></svg>
+      Pipeline Explorer
     </div>
-    <div class="config-row">
-      <label class="field-inline"><span>Branch</span><select id="branch" title="Branches of the repo (refreshed when you open this list)"></select></label>
-      <button id="refreshBranches" class="btn small ghost" type="button" title="Refresh the branches and workbenches" aria-label="Refresh the branches and workbenches"><i class="ph ph-arrow-clockwise"></i></button>
-      <label class="field-inline"><span>Workbench</span><select id="workbench"></select></label>
-      <button id="newWorkbench" class="btn small">New workbench</button>
-      <button id="deleteWorkbench" class="btn small danger">Delete</button>
-      <button id="updateWorkbench" class="btn small primary" hidden title="Bring this workbench up to date with its git branch">Update from git…</button>
-      <button id="publishWorkbench" class="btn small" title="Push this workbench's changes to the git branch it was made from">Publish to git…</button>
-      <span id="readiness" class="pill">no workbench</span>
-      <span class="grow"></span>
-      <label class="field-inline"><span>Environment</span><select id="environment"></select></label>
-      <select id="platform" aria-label="Platform for a new environment">
-        <option>Windows64</option><option>Linux64</option><option>MacOS64</option><option>iOS</option><option>Android</option><option>WebGL</option>
-      </select>
-      <button id="addEnvironment" class="btn small">Add</button>
+    <nav class="examples" id="examples" role="tablist" aria-label="Examples"></nav>
+  </div>
+  <header class="topbar" id="wbbar" aria-label="Branch and workbench">
+    <label class="field-inline"><span>Branch</span><select id="branch" title="Branches of the repo (refreshed when you open this list)"></select></label>
+    <button id="refreshBranches" class="btn small ghost" type="button" title="Refresh the branches and workbenches" aria-label="Refresh the branches and workbenches"><i class="ph ph-arrow-clockwise"></i></button>
+    <label class="field-inline"><span>Workbench</span><select id="workbench"></select></label>
+    <span id="readiness" class="pill">no workbench</span>
+    <span class="grow"></span>
+    <button id="newWorkbench" class="btn small" type="button">New workbench</button>
+    <button id="updateWorkbench" class="btn small primary" type="button" hidden title="Bring this workbench up to date with its git branch">Update from git…</button>
+    <button id="publishWorkbench" class="btn small" type="button" title="Push this workbench's changes to the git branch it was made from">Publish to git…</button>
+    <div class="menu-wrap">
+      <button id="wbMore" class="btn small ghost" type="button" aria-label="More workbench actions" aria-haspopup="menu" aria-expanded="false"><i class="ph ph-dots-three"></i></button>
+      <div class="menu" id="wbMenu" role="menu" hidden>
+        <button id="deleteWorkbench" class="menu-item danger" role="menuitem" type="button"><i class="ph ph-trash"></i>Delete workbench…</button>
+      </div>
     </div>
   </header>
 
-  <nav class="examples" id="examples" role="tablist" aria-label="Examples"></nav>
   <div class="notices">
     <div id="banner" class="banner" hidden></div>
     <!-- Creating a workbench, or waiting for one: visible in every example until it's done (or dismissed). -->
@@ -111,7 +98,7 @@
   <!-- Compare branches: one asset, two branches, two viewers. -->
   <main class="view work compare" id="view-compare" data-example="compare" hidden>
     <aside class="col files" aria-label="Files">
-      <div class="col-head">Files <span class="grow"></span><span class="mono plain" id="cmRev"></span></div>
+      <div class="col-head">Files · left side <span class="grow"></span><span class="mono plain" id="cmRev"></span></div>
       <ul class="tree" id="cmTree"></ul>
     </aside>
     <section class="col comparison" aria-label="Comparison" id="cmMain">
@@ -199,10 +186,71 @@
     <aside class="col inspector" aria-label="Clip" id="avDetails"></aside>
   </main>
 
+  <!-- Configuration: sign-in, org and project, project service, version control, environments, you. -->
+  <main class="view settings" id="view-config" hidden>
+    <div class="settings-grid">
+      <section class="card" id="cardSignin" aria-labelledby="hSignin">
+        <h2 id="hSignin"><i class="ph ph-key"></i>Sign-in <span class="grow"></span><span id="token" class="pill">no token</span></h2>
+        <dl class="kv">
+          <dt>Environment</dt><dd id="cfgEnv">…</dd>
+          <dt>Signed in with</dt><dd id="cfgToken" class="muted">…</dd>
+        </dl>
+        <div class="card-actions">
+          <button id="changeToken" class="btn small primary" type="button" title="Paste a new bearer token (saved encrypted for your Windows account)">Paste a token…</button>
+          <button id="serviceAccount" class="btn small" type="button" title="Sign in with a service account's key id and secret">Use a service account…</button>
+          <button id="forgetToken" class="btn small" type="button" hidden title="Forget the token or key saved in the app and use the one in .env">Forget saved sign-in</button>
+          <button id="reload" class="btn small ghost" type="button" title="Re-read .env">Reload .env</button>
+        </div>
+      </section>
+      <section class="card" id="cardProject" aria-labelledby="hProject">
+        <h2 id="hProject"><i class="ph ph-buildings"></i>Org and project</h2>
+        <dl class="kv">
+          <dt><label for="org">Org</label></dt>
+          <dd class="inline"><input id="org" placeholder="numeric org id" title="Your org's numeric id"><button id="loadOrg" class="btn small" type="button">Load</button></dd>
+          <dt></dt><dd id="orgName" class="muted small"></dd>
+          <dt><label for="projectSel">Project</label></dt><dd><select id="projectSel"></select></dd>
+        </dl>
+      </section>
+      <section class="card" id="cardService" aria-labelledby="hService">
+        <h2 id="hService"><i class="ph ph-hard-drives"></i>Project service <span class="grow"></span><button id="service" class="pill" type="button" title="Check again">checking…</button></h2>
+        <p class="muted small">Runs the Unity Editor that imports, validates and builds your workbenches. A cold start takes 1–2 minutes; creating a workbench starts it when needed.</p>
+        <div class="card-actions"><button id="startService" class="btn small" type="button">Start service</button></div>
+      </section>
+      <section class="card" id="cardVcs" aria-labelledby="hVcs">
+        <h2 id="hVcs"><i class="ph ph-git-merge"></i>Version control</h2>
+        <dl class="kv">
+          <dt>Repository</dt><dd id="cfgRepo" class="mono small">…</dd>
+          <dt><label for="cfgVcs">Connection</label></dt><dd><select id="cfgVcs"></select></dd>
+        </dl>
+        <p class="muted small">New workbench uses this connection. Only a workbench made with one can publish to git.</p>
+        <div class="card-actions"><button id="addVcs" class="btn small" type="button">Add connection…</button></div>
+      </section>
+      <section class="card" id="cardEnv" aria-labelledby="hEnv">
+        <h2 id="hEnv"><i class="ph ph-desktop-tower"></i>Environments <span class="grow"></span><span id="cfgEnvWb" class="muted small"></span></h2>
+        <dl class="kv">
+          <dt><label for="environment">Imports use</label></dt><dd><select id="environment"></select></dd>
+          <dt><label for="platform">Add</label></dt>
+          <dd class="inline"><select id="platform" aria-label="Platform for a new environment">
+            <option>Windows64</option><option>Linux64</option><option>MacOS64</option><option>iOS</option><option>Android</option><option>WebGL</option>
+          </select><button id="addEnvironment" class="btn small" type="button">Add</button></dd>
+        </dl>
+        <p class="muted small">For the selected workbench. Imports for a platform create its environment when it's missing.</p>
+      </section>
+      <section class="card" id="cardYou" aria-labelledby="hYou">
+        <h2 id="hYou"><i class="ph ph-user"></i>You</h2>
+        <dl class="kv">
+          <dt><label for="cfgName">Display name</label></dt><dd><input id="cfgName" maxlength="40" placeholder="Ada" title="Shown to others in Co-authoring"></dd>
+          <dt><label for="cfgTheme">Theme</label></dt><dd><select id="cfgTheme"><option value="dark">App UI Dark</option><option value="light">App UI Light</option></select></dd>
+        </dl>
+      </section>
+    </div>
+  </main>
+
   <main class="view blank" id="view-custom" hidden></main>
 
   <footer class="status" id="status" aria-live="polite">
     <div class="now" id="now"></div>
+    <button class="where" id="where" type="button" title="Open Configuration"></button>
     <div class="counts" id="counts"></div>
     <button class="btn small" id="activityBtn" type="button" aria-expanded="false">Activity</button>
   </footer>

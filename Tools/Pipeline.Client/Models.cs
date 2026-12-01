@@ -35,7 +35,8 @@ public sealed record Workbench(
     IReadOnlyDictionary<string, WorkbenchBranch>? Branches,
     WorkbenchValidation? Validation,
     bool? DefaultHeadValidated,
-    string? ValidatedRevision = null)   // production reports it here, not on …/head
+    string? ValidatedRevision = null,   // production reports it here, not on …/head
+    string? EditorVersion = null)       // since November 2026
 {
     /// <summary>The validated revision of <paramref name="branch"/> (or the workbench's own), if any.</summary>
     public string? ValidatedRevisionOf(string? branch) =>
@@ -77,7 +78,8 @@ public sealed record ProfileList(IReadOnlyList<BuildProfileInfo>? Profiles, IRea
 
 public sealed record EnvironmentList(IReadOnlyList<PipelineEnvironment>? Environments, IReadOnlyList<PipelineEnvironment>? Items);
 
-public sealed record PipelineEnvironment(string EnvironmentId, string? Platform, string? ProfileId, string? WorkbenchId, string? Name);
+public sealed record PipelineEnvironment(string EnvironmentId, string? Platform, string? ProfileId, string? WorkbenchId, string? Name,
+    DateTimeOffset? CreatedAt = null);
 
 public sealed record FileTreeEntry(string Path, bool IsFolder, string? Kind)
 {

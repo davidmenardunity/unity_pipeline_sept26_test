@@ -142,17 +142,45 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
   font: 500 9px/1 var(--font-mono); letter-spacing: .02em; background: var(--surface-inset); border: 1px solid var(--line); color: var(--muted); flex: none;
 }
 
-/* ── top configuration ─────────────────────────────────── */
-.config { background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px; display: grid; gap: 6px; }
-.config-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+/* ── top bar: branch and workbench only ─────────────────── */
+.tabrow { display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
+.tabrow .brand { padding: 0 8px 0 16px; margin: 0; white-space: nowrap; }
+.tabrow .examples { flex: 1; min-width: 0; border-bottom: 0; }
+.topbar { background: var(--surface-subtle); border-bottom: 1px solid var(--line); padding: 6px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .brand { font-weight: 600; font-size: 14px; color: var(--strong); display: flex; align-items: center; gap: 8px; margin-right: 6px; }
 .brand svg { color: var(--strong); }
 .field-inline { display: inline-flex; align-items: center; gap: 6px; }
 .field-inline > span { font-size: 12px; color: var(--muted); font-weight: 500; }
-#org { width: 130px; }
-#projectSel { min-width: 200px; max-width: 320px; }
 #workbench { min-width: 240px; max-width: 420px; }
 #branch { min-width: 140px; }
+.menu-wrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 190px; padding: 4px; background: var(--surface-overlay); border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: var(--shadow-popover); }
+.menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; text-align: left; font-size: 12px; }
+.menu-item:hover:not(:disabled) { background: var(--control-hover); }
+.menu-item:disabled { opacity: .5; cursor: default; }
+.menu-item.danger { color: var(--bad); }
+
+/* ── configuration tab ─────────────────────────────────── */
+.settings { overflow: auto; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; padding: 16px; max-width: 1200px; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px; display: grid; gap: 10px; }
+.card.bad { border-color: var(--destructive); box-shadow: inset 3px 0 0 var(--destructive); }
+.card.warn { border-color: var(--warning); }
+.card h2 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.card h2 .ph { font-size: var(--icon-md); color: var(--muted); }
+.card p { margin: 0; }
+.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 10px; align-items: center; margin: 0; }
+.kv dt { font-size: 12px; color: var(--muted); font-weight: 500; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.kv dd > select, .kv dd > input { width: 100%; }
+.kv dd.inline { display: flex; gap: 6px; }
+.kv dd.inline > :first-child { flex: 1; min-width: 0; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ex-config { gap: 6px; }
+.ex-config .ph { font-size: var(--icon-sm); }
+.ex-config .dot { width: 7px; height: 7px; }
+.status .where { border: 0; background: none; color: var(--muted); font-size: 12px; white-space: nowrap; padding: 2px 6px; border-radius: var(--radius-sm); max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.status .where:hover { background: var(--control-hover); color: var(--strong); }
 
 /* ── example tabs ──────────────────────────────────────── */
 .examples { display: flex; align-items: stretch; gap: 4px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -167,7 +195,7 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
 .ex .x:hover { color: var(--bad); }
 .ex .spin { width: 9px; height: 9px; }
 .ex-add { color: var(--accent-text); }
-.ex-desc { margin-left: auto; align-self: center; color: var(--muted); font-size: 12px; padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+.ex-desc { margin-left: auto; margin-right: 8px; align-self: center; color: var(--muted); font-size: 12px; padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
 
 .banner { padding: 8px 16px; background: var(--bad-soft); border-bottom: 1px solid var(--bad); white-space: pre-wrap; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .banner.info { background: var(--info-soft); border-color: var(--accent); }
@@ -190,7 +218,7 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
 
 /* ── views ─────────────────────────────────────────────── */
 /* Fixed rows: hidden elements (the banner, other examples) mustn't shift the layout. */
-.config { grid-row: 1; } .examples { grid-row: 2; } .notices { grid-row: 3; } .view { grid-row: 4; } .status { grid-row: 5; }
+.tabrow { grid-row: 1; } .topbar { grid-row: 2; } .notices { grid-row: 3; } .view { grid-row: 4; } .status { grid-row: 5; }
 .view { min-height: 0; }
 .work { display: grid; min-height: 0; }
 /* The asset panel starts at half the window; the splitter resizes it (--insp-w). */
@@ -369,6 +397,11 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--surface-sunken); bor
 .side .wb.warn { color: var(--warn); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 16px; }
 .pair .stage-wrap { display: flex; flex-direction: column; }
+.pair .side-pick { padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; background: var(--surface-raised); border-bottom: 1px solid var(--line); }
+.pair .side-pick .field-inline.grow { min-width: 0; }
+.pair .side-pick .field-inline.grow select { flex: 1; min-width: 0; }
+.pair .side-pick select { max-width: 100%; }
+.side-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .pair .side-title { padding: 6px 10px; font-size: 12px; display: flex; gap: 8px; align-items: center; background: var(--panel); border-bottom: 1px solid var(--line); }
 .cmp-body { padding: 0 16px 24px; display: grid; gap: 16px; }
 .cmp-facts { width: 100%; border-collapse: collapse; font-size: 12px; }

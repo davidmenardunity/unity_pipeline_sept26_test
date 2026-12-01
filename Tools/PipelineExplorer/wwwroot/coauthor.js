@@ -504,6 +504,7 @@
     const next = e.key === "ArrowUp" ? CO.history[i + 1] : CO.history[i - 1];
     if (next !== undefined) { e.target.value = next; e.preventDefault(); }
   });
-  $("coName").addEventListener("click", async () => { await askName(); renderPeople(); sendPresence(true); });
+  $("coName").addEventListener("click", async () => { await askName(); renderPeople(); sendPresence(true); $("cfgName").value = CO.name ?? ""; });
+  App.on("name", (name) => { CO.name = name; renderPeople(); sendPresence(true); });
   render();
 })();

@@ -120,6 +120,17 @@ api.MapPost("/token", (Pipelines p, PastedToken body) =>
     return Results.Ok(p.Describe());
 });
 
+// Sign in as a service account with its key id and secret (Unity Cloud > Administration > Service accounts).
+// Sent as Basic auth on every call, and saved like a pasted token: encrypted, never sent back to the page.
+api.MapPost("/service-account", (Pipelines p, ServiceAccountKey body) =>
+{
+    var token = PipelineConfig.ServiceAccountKey(body.KeyId ?? "", body.Secret ?? "");
+    if (token.Length == 0) return Results.BadRequest(new { error = "give the service account's key id and its secret key" });
+    if ((body.KeyId ?? "").Contains(':')) return Results.BadRequest(new { error = "a key id can't contain ':'" });
+    p.SetToken(token);
+    return Results.Ok(p.Describe());
+});
+
 // Forget the pasted token and go back to the one in the config file, if any.
 api.MapDelete("/token", (Pipelines p) =>
 {
@@ -430,6 +441,8 @@ app.MapAnimations(api);
 // (or in a new environment) can take minutes: the request is re-sent while the pipeline is still
 // producing it, up to 15 minutes.
 var readyToRetry = new HashSet<int> { 0, 409, 502, 503, 504 };
+// Since November 2026 these say the import will never come: no point re-sending.
+var givenUp = new HashSet<string> { "invalid_revision", "editor_unavailable", "no_preview" };
 rev.MapPost("/player-archive", async (Pipelines p, string wb, string rev, PlayerArchiveRequest body, CancellationToken ct) =>
 {
     var c = p.Default;
@@ -465,7 +478,7 @@ rev.MapPost("/player-archive", async (Pipelines p, string wb, string rev, Player
             steps.Add($"import {address}: done (attempt {attempt})");
             break;
         }
-        catch (PipelineApiException e) when (readyToRetry.Contains(e.Status) && DateTime.UtcNow < deadline)
+        catch (PipelineApiException e) when (readyToRetry.Contains(e.Status) && !givenUp.Contains(e.Code ?? "") && DateTime.UtcNow < deadline)
         {
             steps.Add($"import attempt {attempt}: {(e.Status == 0 ? "still producing (timed out)" : $"HTTP {e.Status} {e.Code}")}; re-sending");
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
@@ -647,6 +660,7 @@ static class Operation
 record NewEnvironment(string? Platform);
 record Selection(string OrganizationId, string ProjectId);
 record PastedToken(string? Token);
+record ServiceAccountKey(string? KeyId, string? Secret);
 record ImportRequest(string Address);
 record PlayerArchiveRequest(string Guid, string? Platform, string? Importer);
 
@@ -1014,7 +1028,7 @@ sealed class Pipelines
             platform = config.Platform,
             workbenchId = config.WorkbenchId,
             environmentId = config.EnvironmentId,
-            token = token is null ? null : new { token.Kind, token.ExpiresAt, token.IsExpired, token.Issuer, token.Audience },
+            token = token is null ? null : new { token.Kind, token.ExpiresAt, token.IsExpired, token.Issuer, token.Audience, token.KeyId },
             tokenSource = pastedToken is not null ? "pasted" : token is null ? null : "file",
             collaborationToken = collaborationToken is null ? null
                 : TokenInfo.Inspect(collaborationToken) is var c ? new { c.Kind, c.ExpiresAt, c.IsExpired, c.Issuer } : null,

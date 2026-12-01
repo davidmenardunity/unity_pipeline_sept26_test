@@ -57,7 +57,7 @@ public sealed class PipelineClient : IDisposable
         Config = config;
         http = handler is null ? new HttpClient() : new HttpClient(handler);
         http.Timeout = Timeout.InfiniteTimeSpan;   // per-call timeouts below
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", config.Token);
+        http.DefaultRequestHeaders.Authorization = AuthHeader(config.Token);
         var (client, @internal) = config.Environment == "production"
             ? ("https://services.api.unity.com", "https://services.unity.com")
             : ("https://staging.services.api.unity.com", "https://staging.services.unity.com");
@@ -69,6 +69,10 @@ public sealed class PipelineClient : IDisposable
     }
 
     public void Dispose() => http.Dispose();
+
+    /// <summary>A service account key ("Basic …") goes out as Basic auth; anything else as a bearer.</summary>
+    static AuthenticationHeaderValue AuthHeader(string token) =>
+        token.StartsWith("Basic ", StringComparison.Ordinal) ? new("Basic", token[6..]) : new("Bearer", token);
 
     /// <summary>
     /// A path inside the project as ONE URL segment. The gateway matches a path
@@ -84,7 +88,7 @@ public sealed class PipelineClient : IDisposable
     {
         using var request = new HttpRequestMessage(method, url);
         request.Headers.Accept.ParseAdd(accept);
-        if (bearer is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        if (bearer is not null) request.Headers.Authorization = AuthHeader(bearer);
         byte[]? sentBytes = null;
         if (json is not null)
         {
@@ -291,6 +295,7 @@ public sealed class PipelineClient : IDisposable
     async Task<string?> ServicesTokenAsync(CancellationToken ct, string? genesis = null)
     {
         genesis ??= Config.Token;
+        if (genesis.StartsWith("Basic ", StringComparison.Ordinal)) return null;   // a service account key isn't a Genesis token
         if (servicesToken is { } t && t.From == genesis && DateTime.UtcNow < t.Until) return t.Token;
         // Sent directly, not through SendAsync: both bodies are tokens, and the activity log records bodies.
         var url = $"{internalHost}/api/auth/v1/genesis-token-exchange/unity";
@@ -355,6 +360,8 @@ public sealed class PipelineClient : IDisposable
     /// has to produce the data). With a jobId: wait for the job, then ask again. Without one
     /// (since October 2026 a plain "not yet"): wait a little and ask again, unless the answer
     /// says it's terminal (e.g. a preview for an asset type that has none).
+    /// Since November 2026 reads that used to stay at 202 forever end with an error instead
+    /// (404 invalid_revision, 409 editor_unavailable, 422 no_preview); those come back as they are.
     /// </summary>
     async Task<(int Status, byte[] Body)> ReadAsync(HttpMethod method, string url, object? body, string accept,
         IProgress<string>? progress, CancellationToken ct)
@@ -388,6 +395,8 @@ public sealed class PipelineClient : IDisposable
         }
         catch (JsonException) { return false; }
     }
+
+    static string? ErrorCode(byte[] body) => PipelineApiException.FromResponse("", "", 0, body).Code;
 
     static string? TryJobId(byte[] body)
     {
@@ -501,12 +510,16 @@ public sealed class PipelineClient : IDisposable
 
     string Wb(string workbenchId) => $"{clientBase}/workbenches/{workbenchId}";
 
-    /// <summary>The caller's workbenches (owner-scoped; retired ones excluded).</summary>
+    /// <summary>The caller's workbenches (retired ones excluded).</summary>
+    /// <remarks>
+    /// Since November 2026 the list answers an org owner or manager with everyone's workbenches;
+    /// <c>?include=owned</c> keeps it to the caller's own, as before.
+    /// </remarks>
     public async Task<IReadOnlyList<Workbench>> ListWorkbenchesAsync(CancellationToken ct = default)
     {
         // Until October 2026 the list was {items:[…]} with each workbench's branchName; since then it is
         // {workbenches:[…]} without branchName. Accept both, and read a missing branch from the workbench.
-        var list = await JsonAsync<WorkbenchList>(HttpMethod.Get, $"{clientBase}/workbenches", ct: ct).ConfigureAwait(false);
+        var list = await JsonAsync<WorkbenchList>(HttpMethod.Get, $"{clientBase}/workbenches?include=owned", ct: ct).ConfigureAwait(false);
         var items = list.Items ?? list.Workbenches ?? [];
         var filled = await Task.WhenAll(items.Select(async w =>
         {
@@ -712,6 +725,8 @@ public sealed class PipelineClient : IDisposable
                 rejected = e;
             }
         }
+        // Since November 2026 every new workbench comes with a Linux64-{name} environment: a create for
+        // Linux64 then answers 200 with that one instead of 201. Both are a success.
         if (env is null) throw rejected!;
         return env with { Platform = env.Platform ?? platform, WorkbenchId = env.WorkbenchId ?? workbenchId };
     }
@@ -809,6 +824,7 @@ public sealed class PipelineClient : IDisposable
             .ConfigureAwait(false);
         if (code == 200 && IsPng(bytes)) return bytes;
         if (code == 202) return null;   // no image for this asset type (or still rendering after 10 min)
+        if (code == 422 && ErrorCode(bytes) == "no_preview") return null;   // since November 2026, e.g. a prefab
         if (!IsNoRoute(code, bytes)) throw PipelineApiException.FromResponse("GET", ShortPath(url), code, bytes);
 
         var baseUrl = $"{Wb(workbenchId)}/environments/{environmentId}/revisions/{Uri.EscapeDataString(revision)}/previews";
@@ -864,8 +880,8 @@ public sealed class PipelineClient : IDisposable
         var byQuery = $"{import}?artifactName={Uri.EscapeDataString(name)}";
         if (string.IsNullOrEmpty(name))
         {
-            // ?artifactName= (empty) answers the import manifest again, so ask for "." (the other spelling
-            // Project Service gives the main artifact's name).
+            // "." names the main artifact. Until November 2026 an empty ?artifactName= answered the import
+            // manifest instead; both now answer the main artifact, and "." works with either.
             var main = $"{import}?artifactName=.";
             return EnsureOk("GET", main, await ReadAsync(HttpMethod.Get, main, null, "*/*", progress, ct).ConfigureAwait(false));
         }
@@ -992,21 +1008,29 @@ public sealed class PipelineClient : IDisposable
     }
 
     /// <summary>
-    /// Ask the workbench to sync with its upstream git branch (PATCH …/workbenches/{wb} {type: "sync"}, as the
-    /// Scene Preview sample did). Returns the answer as text; a 202 with a job is waited for.
+    /// Ask the workbench to sync with its upstream git branch: POST …/workbenches/{wb}/syncs (served since
+    /// November 2026, a 404 until then), else PATCH …/workbenches/{wb} {type: "sync"}, as the Scene Preview
+    /// sample did. Returns the answer as text; a 202 with a job is waited for.
     /// </summary>
     public async Task<(int Status, string Body)> SyncWorkbenchAsync(string workbenchId, IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        var url = Wb(workbenchId);
-        var (status, body) = await SendAsync(HttpMethod.Patch, url, new { type = "sync" }, null, "application/json",
+        var url = $"{Wb(workbenchId)}/syncs";
+        var method = HttpMethod.Post;
+        var (status, body) = await SendAsync(method, url, new { }, null, "application/json",
             TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
+        if (status is 404 or 405)
+        {
+            (url, method) = (Wb(workbenchId), HttpMethod.Patch);
+            (status, body) = await SendAsync(method, url, new { type = "sync" }, null, "application/json",
+                TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
+        }
         if (status == 202 && TryJobId(body) is { } job)
         {
             await WaitForJobAsync(job, TimeSpan.FromMinutes(15), progress, ct).ConfigureAwait(false);
             return (status, System.Text.Encoding.UTF8.GetString(body));
         }
-        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse("PATCH", ShortPath(url), status, body);
+        if (status is < 200 or >= 300) throw PipelineApiException.FromResponse(method.Method, ShortPath(url), status, body);
         return (status, System.Text.Encoding.UTF8.GetString(body));
     }
 

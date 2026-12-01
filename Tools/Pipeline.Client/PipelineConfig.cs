@@ -32,7 +32,7 @@ public sealed record PipelineConfig(
     static readonly Regex Assignment = new(@"^([A-Z_][A-Z0-9_]*)=(?:""([^""]*)""|([^\s""#]*))", RegexOptions.Multiline);
 
     static readonly string[] EnvironmentOverrides =
-        ["UNITY_JWT", "ORG_ID", "PROJECT_ID", "PIPELINE_ENV", "BRANCH", "PIPELINE_REGION",
+        ["UNITY_JWT", "UNITY_SA_KEY_ID", "UNITY_SA_SECRET", "ORG_ID", "PROJECT_ID", "PIPELINE_ENV", "BRANCH", "PIPELINE_REGION",
          "PIPELINE_PLATFORM", "GIT_REPO_URL", "WORKBENCH_ID", "ENVIRONMENT_ID"];
 
     /// <summary>Where to look for the config, first match wins.</summary>
@@ -71,7 +71,8 @@ public sealed record PipelineConfig(
         string? Optional(string key) => values.TryGetValue(key, out var v) && v.Length > 0 ? v : null;
 
         return new PipelineConfig(
-            Token: Get("UNITY_JWT"),
+            // A user JWT or service account bearer, else a service account key (key id and secret).
+            Token: Get("UNITY_JWT", ServiceAccountKey(Get("UNITY_SA_KEY_ID"), Get("UNITY_SA_SECRET"))),
             OrganizationId: Get("ORG_ID"),
             ProjectId: Get("PROJECT_ID"),
             Environment: Get("PIPELINE_ENV", "production") is "staging" ? "staging" : "production",
@@ -83,6 +84,14 @@ public sealed record PipelineConfig(
             EnvironmentId: Optional("ENVIRONMENT_ID"),
             SourcePath: source);
     }
+
+    /// <summary>
+    /// A service account's key id and secret as the token the client sends: "Basic base64(id:secret)".
+    /// Empty when either is missing.
+    /// </summary>
+    public static string ServiceAccountKey(string keyId, string secret) =>
+        keyId.Trim().Length == 0 || secret.Trim().Length == 0 ? ""
+            : "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{keyId.Trim()}:{secret.Trim()}"));
 
     /// <summary>Missing required settings, for a friendly startup error.</summary>
     public IReadOnlyList<string> Missing()
@@ -96,13 +105,20 @@ public sealed record PipelineConfig(
 }
 
 /// <summary>What the app can tell from the bearer token without calling anything.</summary>
-public sealed record TokenInfo(string Kind, DateTimeOffset? ExpiresAt, string? GenesisId, string? Issuer = null, string? Audience = null)
+public sealed record TokenInfo(string Kind, DateTimeOffset? ExpiresAt, string? GenesisId, string? Issuer = null, string? Audience = null,
+    string? KeyId = null)
 {
     public TimeSpan? Remaining => ExpiresAt - DateTimeOffset.UtcNow;
     public bool IsExpired => Remaining is { } r && r <= TimeSpan.Zero;
 
     public static TokenInfo Inspect(string token)
     {
+        if (token.StartsWith("Basic ", StringComparison.Ordinal))
+        {
+            string? id = null;
+            try { id = Encoding.UTF8.GetString(Convert.FromBase64String(token[6..])).Split(':')[0]; } catch (FormatException) { }
+            return new TokenInfo(id is null ? "unknown" : "service account key", null, null, KeyId: id);
+        }
         if (token.StartsWith("unity_sa_bt.", StringComparison.Ordinal))
             return new TokenInfo("service account", null, null);
         if (!token.StartsWith("eyJ", StringComparison.Ordinal))

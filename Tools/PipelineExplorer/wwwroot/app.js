@@ -65,6 +65,9 @@ function describeError(e) {
   const lines = [e?.message ?? String(e)];
   if (b.requestId && !lines[0].includes(b.requestId)) lines.push(`requestId: ${b.requestId}`);
   if (b.code === "revision_not_validated") lines.push("The project service is still producing this (common right after a cold start). Retry in a minute.");
+  if (b.code === "editor_unavailable") lines.push("The project service has no Unity Editor to run this on right now. Retrying won't help until it has one.");
+  if (b.code === "invalid_revision") lines.push("The project service doesn't know this revision. Pick another revision or refresh the workbench.");
+  if (b.code === "no_preview") lines.push("This asset type has no preview.");
   if (b.vpn) lines.push("Connect to the corporate VPN and retry.");
   return lines.join("\n");
 }
@@ -326,13 +329,19 @@ async function loadConfig() {
     t.textContent = `${c.token.kind}${hours !== null ? `, ${hours} h left` : ""} · ${from}`;
     t.className = "pill " + (hours !== null && hours < 4 ? "warn" : "ok");
   }
+  $("cfgEnv").textContent = c.environment ?? "production";
+  $("cfgToken").textContent = !c.token ? "Nothing yet." : `${c.token.kind ?? "token"}${c.token.keyId ? ` ${c.token.keyId}` : ""}, ${from}` +
+    (c.token.expiresAt ? `; ${c.token.isExpired ? "expired" : "expires"} ${new Date(c.token.expiresAt).toLocaleString()}` : "");
+  $("forgetToken").hidden = c.tokenSource !== "pasted";
+  renderConfigHealth();
+  renderWhere();
   if (c.missing.includes("UNITY_JWT") || c.token?.isExpired) {
-    banner(c.token?.isExpired ? "The bearer token has expired. Paste a fresh one to continue." : "No bearer token yet. Paste one to start.", "error",
+    banner(c.token?.isExpired ? "The bearer token has expired. Paste a fresh one, or use a service account, to continue." : "Not signed in yet. Paste a bearer token or use a service account to start.", "error",
       { label: "Paste a token", onclick: pasteToken });
     return "token";
   }
   if (c.missing.length) {
-    banner("Enter your org ID and press Load, then pick a project.", "info");
+    banner("Enter your org ID and press Load, then pick a project.", "info", { label: "Open Configuration", onclick: () => showView("config") });
     return "pick";
   }
   banner(null);
@@ -361,6 +370,7 @@ async function loadOrg(org, prefer) {
     projects.map((p) => h("option", { value: p.id, title: `${p.id}\ncreated ${new Date(p.createdAt).toLocaleString()}` }, `${p.name ?? "(unnamed)"} · ${short(p.id)}`)),
     h("option", { value: "__enter" }, "Enter project ID…"));
   sel.value = prefer ?? "";
+  renderWhere();
 }
 
 async function onPickProject() {
@@ -383,12 +393,24 @@ async function onPickProject() {
 function selectionKey() { return `selection.${App.config?.environment ?? "production"}`; }
 
 async function start() {
-  if ((await loadConfig()) === "token") return;
+  const state = await loadConfig();
   const saved = readPref(selectionKey());
   const org = saved?.org || App.config.organizationId;
   const project = saved?.org ? saved.project : App.config.projectId;
   $("org").value = org ?? "";
-  if (!org) return;
+  if (state === "token") {
+    // Nothing can be listed without a token: show what's remembered, and what to do.
+    put($("projectSel"), h("option", { value: project ?? "" }, project ? `${short(project)}… (needs a token to list)` : "(needs a token)"));
+    $("orgName").textContent = "";
+    const pill = $("service");
+    pill.textContent = "project service: needs a token";
+    pill.className = "pill";
+    $("startService").hidden = true;
+    $("cfgRepo").textContent = "(needs a token)";
+    showView("config");
+    return;
+  }
+  if (!org) { showView("config"); return; }
   await loadOrg(org, project);
   if (project && (org !== App.config.organizationId || project !== App.config.projectId)) {
     await postJson("/api/select", { organizationId: org, projectId: project });
@@ -398,12 +420,13 @@ async function start() {
 }
 
 async function openProject() {
-  App.branch = App.config.branch;
+  App.branch = viewSelection(App.view)?.branch ?? App.config.branch;
   App.wb = null;
   App.workbenches = [];
   selectWorkbench(null);
   await loadBranches().catch((e) => banner(describeError(e)));
   loadService();
+  loadVcsConnections();
   await loadWorkbenches();
 }
 
@@ -431,6 +454,32 @@ async function pasteToken() {
   start();
 }
 
+// A service account: its key id and secret go to this app's server, which sends them as Basic auth on
+// every call and saves them encrypted for this Windows user, like a pasted token. The page never gets them back.
+async function signInServiceAccount() {
+  const r = await askFields({
+    title: "Sign in with a service account",
+    message: "In the Unity Cloud dashboard, open Administration > Service accounts, pick (or create) one with access to " +
+      "this project, and add a key. Copy its key id and secret key here. The app saves them encrypted for your Windows account, " +
+      "outside the repo. Calls then act as the service account, not as you.",
+    fields: [
+      { id: "keyId", label: "Key id", placeholder: "00000000-0000-0000-0000-000000000000" },
+      { id: "secret", label: "Secret key", secret: true, placeholder: "the key's secret" },
+    ],
+    ok: "Sign in",
+  });
+  if (!r) return;
+  if (!r.keyId?.trim() || !r.secret?.trim()) { banner("A service account needs both its key id and its secret key.", "error", { label: "Try again", onclick: signInServiceAccount }); return; }
+  try {
+    await postJson("/api/service-account", { keyId: r.keyId.trim(), secret: r.secret.trim() });
+  } catch (e) {
+    banner(describeError(e), "error", { label: "Try again", onclick: signInServiceAccount });
+    return;
+  }
+  App.wb = null;
+  start();
+}
+
 // ── project service ─────────────────────────────────────────────────────────
 
 async function loadService() {
@@ -441,11 +490,15 @@ async function loadService() {
     pill.className = "pill " + (s.isReady ? "ok" : s.isStarting ? "warn" : "bad");
     pill.title = s.message ?? "";
     $("startService").hidden = s.isReady;
+    App.service = s;
+    renderConfigHealth();
     return s;
   } catch (e) {
     pill.textContent = "project service: ?";
     pill.className = "pill bad";
     pill.title = describeError(e);
+    App.service = null;
+    renderConfigHealth();
     return null;
   }
 }
@@ -490,6 +543,7 @@ async function loadBranches() {
   App.branches = r.branches;
   App.heads = r.heads ?? {};
   App.repository = r.repository;
+  $("cfgRepo").textContent = r.repository ?? "(unknown until a workbench exists)";
   App.branch ??= App.config.branch;
   const sel = $("branch");
   // Only rebuild the list when it changed: it may be open in front of you.
@@ -568,8 +622,10 @@ function renderWorkbenchPicker(preferId) {
   const listed = [...onBranch, ...workbenchesUnknown()];
   // The workbench last picked on this branch (it may be one whose branch isn't known).
   const remembered = (readPref("workbenchByBranch") ?? {})[App.branch];
+  const forView = viewSelection(App.view);
   const pick = listed.find((w) => w.workbenchId === preferId)
     ?? onBranch.find((w) => w.workbenchId === App.wb)
+    ?? (forView?.branch === App.branch ? listed.find((w) => w.workbenchId === forView.wb) : null)
     ?? listed.find((w) => w.workbenchId === remembered)
     ?? onBranch.find((w) => w.workbenchId === App.config.workbenchId)
     ?? onBranch[0];
@@ -635,7 +691,8 @@ async function newWorkbench() {
   const norm = (u) => (u ?? "").toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
   // A new project has no workbenches to learn the repo from: use its only VCS connection's repo.
   if (!App.repository && connections?.length === 1) App.repository = connections[0].url;
-  let forRepo = connections?.find((c) => norm(c.url) === norm(App.repository));
+  const chosen = readPref("vcsConnectionId");
+  let forRepo = connections?.find((c) => c.id === chosen) ?? connections?.find((c) => norm(c.url) === norm(App.repository));
   // No connection for this repo: offer to make one now, so the workbench can publish.
   let connectionError = null;
   if (connections && !forRepo && App.repository) {
@@ -653,7 +710,7 @@ async function newWorkbench() {
     fields: [
       { id: "name", label: "Name", value: `${App.branch}-${today}`, placeholder: "space-shooter-main", hint: "Empty: Pipeline names it wb-{id}." },
       { id: "repository", label: "Repository", value: App.repository ?? "", placeholder: "https://github.com/owner/repo", hint: "The git repo it tracks." },
-      { id: "vcs", label: "VCS connection (optional)", value: forRepo?.id ?? readPref("vcsConnectionId") ?? "", placeholder: "00000000-0000-0000-0000-000000000000", hint: vcsHint },
+      { id: "vcs", label: "VCS connection (optional)", value: forRepo?.id ?? chosen ?? "", placeholder: "00000000-0000-0000-0000-000000000000", hint: vcsHint },
     ],
     ok: "Create",
     error: connectionError && `The VCS connection wasn't created: ${connectionError}
@@ -662,6 +719,7 @@ You can still create the workbench without one (it won't be able to publish), or
   if (!r) return;
   if (!r.repository) { banner("A workbench needs the repository it's made from."); return; }
   writePref("vcsConnectionId", r.vcs || null);
+  loadVcsConnections();
   await createWorkbench(App.branch, r.repository, { name: r.name || null, vcsConnectionId: r.vcs || null });
 }
 
@@ -836,6 +894,7 @@ async function deleteWorkbench() {
 function selectWorkbench(id) {
   clearTimeout(App.pollTimer);
   if (id && App.branch) writePref("workbenchByBranch", { ...(readPref("workbenchByBranch") ?? {}), [App.branch]: id });
+  if (usesWorkbenchBar(App.view) && App.branch) writePref("selectionByView", { ...(readPref("selectionByView") ?? {}), [App.view]: { branch: App.branch, wb: id } });
   if (id === App.wb && App.revision) return;
   if (App.wbOp && App.wbOp.running && App.wbOp.wb && App.wbOp.wb !== id) App.wbOp.stop("You picked another workbench.");
   App.wb = id;
@@ -843,6 +902,7 @@ function selectWorkbench(id) {
   App.env = null;
   put($("environment"));
   $("deleteWorkbench").disabled = !id;
+  $("cfgEnvWb").textContent = id ? `workbench ${App.workbenches.find((w) => w.workbenchId === id)?.name ?? short(id)}` : "no workbench selected";
   readinessPill(id ? "checking…" : "no workbench", id ? "busy" : "");
   App.emit("revision", { wb: id, revision: null });
   if (id) pollWorkbench(id, true);
@@ -1031,7 +1091,96 @@ function wireConfig() {
   $("service").addEventListener("click", loadService);
   $("token").addEventListener("click", pasteToken);
   $("changeToken").addEventListener("click", pasteToken);
+  $("serviceAccount").addEventListener("click", signInServiceAccount);
+  $("forgetToken").addEventListener("click", async () => {
+    if (!(await ask({ title: "Forget the saved sign-in?", message: "The app goes back to the token or service account in .env.", ok: "Forget" }))) return;
+    try { await call("DELETE", "/api/token"); } catch (e) { banner(describeError(e)); return; }
+    App.wb = null;
+    start();
+  });
+  $("where").addEventListener("click", () => showView("config"));
+  // the ⋯ workbench menu
+  const menu = $("wbMenu"), more = $("wbMore");
+  const closeMenu = () => { menu.hidden = true; more.setAttribute("aria-expanded", "false"); };
+  more.addEventListener("click", (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; more.setAttribute("aria-expanded", String(!menu.hidden)); });
+  menu.addEventListener("click", closeMenu);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenu(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { closeMenu(); more.focus(); } });
+  // version control
+  $("addVcs").addEventListener("click", async () => {
+    const repo = App.repository ?? await ask({ title: "Repository", message: "The git repo the connection is for.", value: "", placeholder: "https://github.com/owner/repo", ok: "Next" });
+    if (!repo) return;
+    const made = await createVcsConnection(repo);
+    if (made?.error) banner(`The VCS connection wasn't created: ${made.error}`);
+    else if (made) { writePref("vcsConnectionId", made.id); loadVcsConnections(); }
+  });
+  $("cfgVcs").addEventListener("change", async (e) => {
+    let id = e.target.value;
+    if (id === "__enter") {
+      id = await ask({ title: "Connection id", message: "A VCS connection id, for example an Integrations Manager organization connection.",
+        value: readPref("vcsConnectionId") ?? "", placeholder: "00000000-0000-0000-0000-000000000000", ok: "Use connection" });
+      if (id === null) { loadVcsConnections(); return; }
+    }
+    writePref("vcsConnectionId", id.trim() || null);
+    loadVcsConnections();
+  });
+  // you
+  $("cfgName").value = readPref("coauthor.name") ?? "";
+  $("cfgName").addEventListener("change", (e) => {
+    const name = e.target.value.trim().slice(0, 40) || null;
+    writePref("coauthor.name", name);
+    App.emit("name", name);
+  });
+  const theme = readPref("theme") ?? "dark";
+  $("cfgTheme").value = theme;
+  document.documentElement.dataset.theme = theme;
+  $("cfgTheme").addEventListener("change", (e) => { writePref("theme", e.target.value); document.documentElement.dataset.theme = e.target.value; });
   $("reload").addEventListener("click", async () => { await call("POST", "/api/config/reload"); App.wb = null; start(); });
+}
+
+// The project's VCS connections, with the one New workbench uses selected. An id that isn't in the
+// list (an Integrations Manager connection, say) is kept and shown as entered.
+async function loadVcsConnections() {
+  const sel = $("cfgVcs");
+  const chosen = readPref("vcsConnectionId");
+  let list = null;
+  try { list = await getJson("/api/vcs-connections"); sel.title = ""; } catch (e) { sel.title = describeError(e); }
+  App.vcsConnections = list;
+  const known = list?.some((c) => c.id === chosen);
+  put(sel,
+    h("option", { value: "" }, list == null ? "None (couldn't list this project's)" : list.length ? "None (workbenches can't publish)" : "None yet"),
+    (list ?? []).map((c) => h("option", { value: c.id, title: `${c.url ?? ""}\n${c.id}` }, `${c.name} · ${c.gitProvider ?? c.type ?? "git"} · ${short(c.id)}`)),
+    chosen && !known ? h("option", { value: chosen }, `${short(chosen)}… (entered)`) : null,
+    h("option", { value: "__enter" }, "Enter a connection id…"));
+  sel.value = chosen ?? "";
+}
+
+// What needs attention before the examples can work: marks the Configuration cards and its tab.
+function renderConfigHealth() {
+  const c = App.config;
+  const signin = !c ? null : !c.token || c.token.isExpired ? "bad" : null;
+  const project = !c || signin ? null : !c.organizationId || !c.projectId ? "bad" : null;
+  const s = App.service;
+  const service = !c || signin || project || s === undefined ? null : !s ? "bad" : s.isReady ? null : "warn";
+  for (const [id, st] of [["cardSignin", signin], ["cardProject", project], ["cardService", service]]) {
+    $(id).classList.toggle("bad", st === "bad");
+    $(id).classList.toggle("warn", st === "warn");
+  }
+  const level = [signin, project, service].includes("bad") ? "bad" : service === "warn" ? "warn" : null;
+  App.configHealth = { level,
+    text: signin ? (c.token ? "token expired" : "no token") : project ? "pick a project" : service === "bad" ? "service unknown" : service === "warn" ? `service ${s.isStarting ? "starting" : "stopped"}` : "" };
+  renderExamples();
+}
+
+// The status bar says which environment, org and project you're on.
+function renderWhere() {
+  const c = App.config;
+  if (!c) return;
+  const name = $("orgName").textContent;
+  const org = name && name !== "…" && !name.startsWith("org not") && !name.startsWith("couldn") ? name : c.organizationId;
+  const opt = $("projectSel").selectedOptions[0];
+  const project = opt && opt.value && !opt.value.startsWith("__") ? opt.textContent.split(" · ")[0] : c.projectId ? short(c.projectId) : null;
+  $("where").textContent = [c.environment ?? "production", [org, project].filter(Boolean).join(" / ")].filter(Boolean).join(" · ");
 }
 
 // ── the file tree (shared by the examples) ──────────────────────────────────
@@ -1126,7 +1275,7 @@ function fileTree(ul, opts = {}) {
       if (!wb || !rev) {
         const creating = Ops.running().find((o) => o.kind === "workbench");
         put(ul, h("li", { class: "note" }, creating ? [h("span", { class: "spin" }), ` ${creating.title}: see the progress above.`]
-          : wb ? "Waiting for the workbench to be ready to read…" : "Pick a workbench at the top, or create one."));
+          : wb ? "Waiting for the workbench to be ready to read…" : "Pick a workbench above, or create one."));
         return;
       }
       put(ul, ROOTS.map((r) => node(r, true)));
@@ -1202,16 +1351,52 @@ function renderExamples() {
       e.custom ? h("button", { class: "x", type: "button", "aria-label": `Remove ${e.name}`, title: "Remove this example",
         onclick: () => { writePref("examples", customExamples().filter((c) => c.id !== e.id)); if (App.view === e.id) showView("explorer"); else renderExamples(); } }, h("i", { class: "ph ph-x" })) : null)),
     h("button", { class: "ex ex-add", type: "button", onclick: openNewExample }, "+ New example"),
-    h("span", { class: "ex-desc" }, cur?.desc ?? ""));
+    h("span", { class: "ex-desc" }, App.view === "config" ? "" : cur?.desc ?? ""),
+    configTab());
+}
+
+function configTab() {
+  const health = App.configHealth;
+  return h("div", { class: "ex ex-config", role: "tab", tabindex: "0", "aria-selected": App.view === "config" ? "true" : "false",
+    title: health?.text ? `Configuration: ${health.text}` : "Token, org and project, project service, version control, environments",
+    onclick: () => showView("config"),
+    onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); showView("config"); } } },
+    health?.level ? h("span", { class: `dot ${health.level}`, "aria-hidden": "true" }) : null,
+    health?.text ? h("span", { class: "muted small" }, health.text) : null,
+    h("i", { class: "ph ph-gear" }), "Configuration");
+}
+
+// Each example remembers the branch and workbench it was last on: switching to it brings them back.
+// Compare picks its own pair, over its viewers, and Configuration has none: neither shows the bar.
+const usesWorkbenchBar = (view) => view !== "compare" && view !== "config";
+const viewSelection = (view) => usesWorkbenchBar(view) ? (readPref("selectionByView") ?? {})[view] ?? null : null;
+
+function restoreViewSelection(id) {
+  const s = viewSelection(id);
+  if (!s && usesWorkbenchBar(id) && App.branch && App.wb) {
+    writePref("selectionByView", { ...(readPref("selectionByView") ?? {}), [id]: { branch: App.branch, wb: App.wb } });
+    return;
+  }
+  if (!s || !App.workbenches?.length || (s.branch === App.branch && s.wb === App.wb)) return;
+  if (s.branch && s.branch !== App.branch) {
+    App.branch = s.branch;
+    if (![...$("branch").options].some((o) => o.value === s.branch)) $("branch").prepend(h("option", { value: s.branch }, s.branch));
+    $("branch").value = s.branch;
+    loadService();
+  }
+  renderWorkbenchPicker(s.wb);
 }
 
 function showView(id) {
   const builtin = App.examples.find((e) => e.id === id);
   const custom = customExamples().find((c) => c.id === id);
-  if (!builtin && !custom) id = "explorer";
+  if (!builtin && !custom && id !== "config") id = "explorer";
   App.view = id;
   writePref("view", id);
   for (const e of App.examples) $(`view-${e.id}`).hidden = e.id !== id;
+  $("view-config").hidden = id !== "config";
+  $("wbbar").hidden = !usesWorkbenchBar(id);
+  restoreViewSelection(id);
   $("view-custom").hidden = !custom;
   if (custom) renderCustom(custom);
   App.examples.find((e) => e.id === id)?.shown?.();
@@ -1240,10 +1425,10 @@ function renderCustom(ex) {
     h("div", {}, h("div", { class: "muted small", style: "text-transform:uppercase;letter-spacing:.07em" }, "New example"),
       h("h2", {}, ex.name), ex.desc ? h("p", { style: "margin:6px 0 0;max-width:65ch" }, ex.desc) : null),
     h("div", { class: "callout" }, h("span", { class: "dot accent" }), h("div", {},
-      h("p", {}, "This tab is a placeholder for a new way to use Pipeline. It already has the shared top configuration and the status bar."),
+      h("p", {}, "This tab is a placeholder for a new way to use Pipeline. It already has the shared branch and workbench bar, the Configuration tab and the status bar."),
       h("p", { class: "muted" }, "To build it: add a script next to explorer.js that calls App.register({ id, name, desc, shown }) with a <main id=\"view-{id}\"> in index.html. Use getJson/postJson with an operation (Ops.start) so the status bar and Activity follow its work."))),
     h("div", { class: "section" }, h("h2", {}, "Shared by every example"), h("div", { class: "blocks" },
-      blk("Top configuration", "Org, project, token, project service, branch, workbench, environment.", true),
+      blk("Branch and workbench", "The top bar. Org, project, token, service and environments are in Configuration.", true),
       blk("Status bar and Activity", "Every operation, its steps and elapsed time, and each Pipeline call it made.", true))),
     h("div", { class: "section" }, h("h2", {}, "Pieces to build with"), h("div", { class: "blocks" },
       blk("File tree", "fileTree(): a workbench revision's folders, loaded as you open them."),

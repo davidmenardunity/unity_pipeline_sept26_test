@@ -120,6 +120,11 @@ public sealed record ApiExchange(
         foreach (var (name, value) in RequestHeaders)
         {
             if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) && value.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+            {
+                sb.Append(" \\\n  -u \"$UNITY_SA_KEY_ID:$UNITY_SA_SECRET\"");   // a service account key
+                continue;
+            }
             sb.Append(" \\\n  -H ").Append(name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
                 ? "\"Authorization: Bearer $UNITY_JWT\"" : Quote($"{name}: {value}"));
         }
