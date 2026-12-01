@@ -1340,20 +1340,15 @@ async function uploadFiles(folder, files, example) {
 
 // ── example tabs ────────────────────────────────────────────────────────────
 
-function customExamples() { return readPref("examples") ?? []; }
-
 function renderExamples() {
-  const all = [...App.examples, ...customExamples().map((c) => ({ ...c, custom: true }))];
+  const all = App.examples;
   const busy = (id) => Ops.running().some((o) => o.example === id);
   const cur = all.find((e) => e.id === App.view) ?? all[0];
   put($("examples"),
     all.map((e) => h("div", { class: "ex", role: "tab", tabindex: "0", "aria-selected": e.id === App.view ? "true" : "false", title: e.desc || e.name,
       onclick: (ev) => { if (!ev.target.closest(".x")) showView(e.id); },
       onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); showView(e.id); } } },
-      e.name, busy(e.id) ? h("span", { class: "spin", title: "Something is running in this example" }) : null,
-      e.custom ? h("button", { class: "x", type: "button", "aria-label": `Remove ${e.name}`, title: "Remove this example",
-        onclick: () => { writePref("examples", customExamples().filter((c) => c.id !== e.id)); if (App.view === e.id) showView("explorer"); else renderExamples(); } }, h("i", { class: "ph ph-x" })) : null)),
-    h("button", { class: "ex ex-add", type: "button", onclick: openNewExample }, "+ New example"),
+      e.name, busy(e.id) ? h("span", { class: "spin", title: "Something is running in this example" }) : null)),
     h("span", { class: "ex-desc" }, App.view === "config" ? "" : cur?.desc ?? ""),
     configTab());
 }
@@ -1392,53 +1387,16 @@ function restoreViewSelection(id) {
 
 function showView(id) {
   const builtin = App.examples.find((e) => e.id === id);
-  const custom = customExamples().find((c) => c.id === id);
-  if (!builtin && !custom && id !== "config") id = "explorer";
+  if (!builtin && id !== "config") id = "explorer";
   App.view = id;
   writePref("view", id);
   for (const e of App.examples) $(`view-${e.id}`).hidden = e.id !== id;
   $("view-config").hidden = id !== "config";
   $("wbbar").hidden = !usesWorkbenchBar(id);
   restoreViewSelection(id);
-  $("view-custom").hidden = !custom;
-  if (custom) renderCustom(custom);
   App.examples.find((e) => e.id === id)?.shown?.();
   renderExamples();
   renderStatus();
-}
-
-function openNewExample() {
-  $("newex").hidden = false;
-  $("exNewErr").hidden = true;
-  $("exNewName").value = "";
-  $("exNewDesc").value = "";
-  $("exNewName").focus();
-}
-function createExample() {
-  const name = $("exNewName").value.trim();
-  if (!name) { $("exNewErr").hidden = false; $("exNewName").focus(); return; }
-  const ex = { id: `c-${Date.now().toString(36)}`, name, desc: $("exNewDesc").value.trim() };
-  writePref("examples", [...customExamples(), ex]);
-  $("newex").hidden = true;
-  showView(ex.id);
-}
-function renderCustom(ex) {
-  const blk = (b, s, shared) => h("div", { class: "block" + (shared ? " shared" : "") }, h("b", {}, b), h("span", {}, s));
-  put($("view-custom"), h("div", { class: "blank-inner" },
-    h("div", {}, h("div", { class: "muted small", style: "text-transform:uppercase;letter-spacing:.07em" }, "New example"),
-      h("h2", {}, ex.name), ex.desc ? h("p", { style: "margin:6px 0 0;max-width:65ch" }, ex.desc) : null),
-    h("div", { class: "callout" }, h("span", { class: "dot accent" }), h("div", {},
-      h("p", {}, "This tab is a placeholder for a new way to use Pipeline. It already has the shared branch and workbench bar, the Configuration tab and the status bar."),
-      h("p", { class: "muted" }, "To build it: add a script next to explorer.js that calls App.register({ id, name, desc, shown }) with a <main id=\"view-{id}\"> in index.html. Use getJson/postJson with an operation (Ops.start) so the status bar and Activity follow its work."))),
-    h("div", { class: "section" }, h("h2", {}, "Shared by every example"), h("div", { class: "blocks" },
-      blk("Branch and workbench", "The top bar. Org, project, token, service and environments are in Configuration.", true),
-      blk("Status bar and Activity", "Every operation, its steps and elapsed time, and each Pipeline call it made.", true))),
-    h("div", { class: "section" }, h("h2", {}, "Pieces to build with"), h("div", { class: "blocks" },
-      blk("File tree", "fileTree(): a workbench revision's folders, loaded as you open them."),
-      blk("Viewer", "Viewer: the Scene Preview player, loading archives Pipeline builds."),
-      blk("Save as a revision", "POST …/save: edited text files committed as one new revision."),
-      blk("Two workbenches", "createWorkbench() and waitUntilSettled() for another branch."))),
-    h("div", {}, h("button", { class: "btn small", type: "button", onclick: () => { writePref("examples", customExamples().filter((c) => c.id !== ex.id)); showView("explorer"); } }, "Remove this example"))));
 }
 
 // ── status bar and activity ─────────────────────────────────────────────────
@@ -1553,9 +1511,6 @@ function wireStatus() {
     const curl = App.selectedCall?.curl;
     if (curl) navigator.clipboard?.writeText(curl).catch(() => getSelection().selectAllChildren($("exchange")));
   });
-  $("exNewCreate").addEventListener("click", createExample);
-  $("exNewCancel").addEventListener("click", () => ($("newex").hidden = true));
-  $("exNewName").addEventListener("keydown", (e) => { if (e.key === "Enter") createExample(); if (e.key === "Escape") $("newex").hidden = true; });
   Ops.onChange(() => { renderStatus(); renderExamples(); renderWbStrip(); if (!$("drawer").hidden) renderOps(); App.emit("ops"); });
   $("refreshBranches").addEventListener("click", refreshBranches);
   // Opening the branch list refreshes it when it's more than a few seconds old.

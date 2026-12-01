@@ -194,7 +194,6 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
 .ex .x:hover { background: var(--control-hover); }
 .ex .x:hover { color: var(--bad); }
 .ex .spin { width: 9px; height: 9px; }
-.ex-add { color: var(--accent-text); }
 .ex-desc { margin-left: auto; margin-right: 8px; align-self: center; color: var(--muted); font-size: 12px; padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
 
 .banner { padding: 8px 16px; background: var(--bad-soft); border-bottom: 1px solid var(--bad); white-space: pre-wrap; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -472,9 +471,6 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--surface-sunken); bor
 .dialog-field small { font-size: 11px; }
 .row-end { display: flex; justify-content: flex-end; gap: 8px; }
 .popover { position: fixed; z-index: 15; background: var(--surface-overlay); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; box-shadow: var(--shadow-popover); display: grid; gap: 10px; width: min(420px, calc(100% - 32px)); }
-.newex { top: 120px; left: 16px; }
-.newex h3 { margin: 0; font-size: 14px; }
-.newex label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .err { color: var(--bad); font-size: 12px; }
 
 @media (max-width: 1200px) {

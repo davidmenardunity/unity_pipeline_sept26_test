@@ -51,8 +51,7 @@ Build Profile** recreates its scene and profile).
 
 - **Top configuration**: org, project, token, project service, branch, workbench, environment.
   Every example works on these.
-- **Example tabs**: one way to use Pipeline each. **+ New example** adds a placeholder tab
-  (saved in this browser) describing how to build one.
+- **Example tabs**: one way to use Pipeline each.
   - **Explorer** (`explorer.js`): browse a workbench. The asset panel on the right (drag its edge
     to resize; double-click it for half the window) has **Details** (facts, `.meta`, source, cloud
     preview image, import results), **Viewer** (the player, with **Preview on select**),
