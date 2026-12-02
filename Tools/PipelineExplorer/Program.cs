@@ -287,8 +287,17 @@ api.MapGet("/workbenches/{wb}", async (Pipelines p, string wb, HttpRequest reque
     var workbench = await c.GetWorkbenchAsync(wb, ct);
     WorkbenchReadiness? readiness = null;
     string? readinessError = null;
-    try { readiness = await c.GetReadinessAsync(wb, ct); }
-    catch (PipelineApiException e) { readinessError = e.Message; }
+    // A workbench that is still starting has no revisions yet: Pipeline answers 404 workbench_not_found
+    // for them, so don't ask (and don't fill the activity panel with errors) until it's ready.
+    if (workbench.State == "starting")
+        readiness = new WorkbenchReadiness(wb, "starting", workbench.UpstreamBranch, null, null);
+    else
+    {
+        try { readiness = await c.GetReadinessAsync(wb, ct); }
+        catch (PipelineApiException e) when (e.Code == "workbench_not_found" && workbench.State != "failed")
+        { readiness = new WorkbenchReadiness(wb, "starting", workbench.UpstreamBranch, null, null); }
+        catch (PipelineApiException e) { readinessError = e.Message; }
+    }
     return new { workbench, readiness, readinessError };
 });
 
