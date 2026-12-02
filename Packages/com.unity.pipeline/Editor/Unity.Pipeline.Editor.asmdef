@@ -1,0 +1,38 @@
+{
+    "name": "Unity.Pipeline.Editor",
+    "rootNamespace": "Unity.Pipeline.Editor",
+    "references": [
+        "Unity.Pipeline",
+        "Unity.Pipeline.Attributes",
+        "Unity.Pipeline.IlInterpreter",
+        "Unity.Nuget.Newtonsoft-Json",
+        "Unity.Pipeline.ScenePreview"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.multiplayer.playmode",
+            "expression": "",
+            "define": "MPPM_AVAILABLE"
+        },
+        {
+            "name": "com.unity.modules.terrain",
+            "expression": "1.0.0",
+            "define": "PIPELINE_HAS_TERRAIN_MODULE"
+        },
+        {
+            "name": "Unity",
+            "expression": "7000.0.0a12",
+            "define": "PIPELINE_HAS_TERRAIN_EDIT_API"
+        }
+    ],
+    "noEngineReferences": false
+}

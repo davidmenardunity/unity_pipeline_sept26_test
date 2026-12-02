@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Unity.Pipeline.Commands;
+using UnityEditor;
+using UnityEditor.AI;
+using UnityEngine;
+#if UNITY_6000_5_OR_NEWER
+using Unity.Scripting.LifecycleManagement;
+#endif
+
+// UnityEditor.AI.NavMeshBuilder is [Obsolete] in Unity 6 but is the intended v1 baker,
+// so CS0618 is suppressed file-wide.
+#pragma warning disable CS0618
+
+namespace Unity.Pipeline.Editor.Commands.Baking
+{
+    [InitializeOnLoad]
+#if UNITY_6000_5_OR_NEWER
+    [NoAutoStaticsCleanup]
+#endif
+    static class NavMeshBakeCommands
+    {
+        const string Group = "navmesh";
+        const string StatusFile = "Temp/pipeline_navmesh_bake_status.json";
+
+        // The serialized NavMesh bake-settings live on the Navigation window's settings object, keyed by
+        // these property names (stable across 2019+ / Unity 6).
+        const string PropAgentRadius = "m_BuildSettings.agentRadius";
+        const string PropAgentHeight = "m_BuildSettings.agentHeight";
+        const string PropAgentSlope = "m_BuildSettings.agentSlope";
+        const string PropAgentClimb = "m_BuildSettings.agentClimb";
+        const string PropMinRegionArea = "m_BuildSettings.minRegionArea";
+        const string PropManualCellSize = "m_BuildSettings.manualCellSize";
+        const string PropCellSize = "m_BuildSettings.cellSize";
+
+        static readonly object s_Lock = new object();
+        static bool s_Tracking;
+        static string s_BakeId;
+        static DateTime s_StartedUtc;
+
+        static NavMeshBakeCommands()
+        {
+            OnReload();
+            EditorApplication.update += OnUpdate;
+        }
+
+        #region bake_navmesh
+
+        [CliGroupCommand(Group, "Trigger an async legacy NavMesh bake of the open scene(s) via UnityEditor.AI.NavMeshBuilder. Returns immediately; poll " + CommandNames.NavmeshBakeStatus + " until completed.", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.Destructive)]
+        internal static ExitCode Bake(CommandContext cmd,
+            [CliArg("confirm", "Accepted for parity (a bake overwrites the existing NavMesh); not required.")] bool confirm = false,
+            [CliArg("dry-run", "If true, validate there is an open scene and return current NavMesh settings without baking.")] bool dryRun = false)
+        {
+            if (!BakeSceneGuard.HasBakeableScene())
+            {
+                cmd.Log.Error(BakeSceneGuard.NoSceneMessage);
+                return ExitCode.NotFound;
+            }
+
+            OnUpdate(); // reconcile a possibly-stale tracking flag first.
+
+            if (NavMeshBuilder.isRunning)
+            {
+                cmd.Log.Error("A NavMesh bake is already running. Poll " + CommandNames.NavmeshBakeStatus + ", or stop it with " + CommandNames.NavmeshCancelBake + ".");
+                return ExitCode.Failed;
+            }
+
+            if (dryRun)
+            {
+                cmd.Result.Write(new { status = "dry_run", wouldBake = true, settings = ReadNavMeshSettings() });
+                return ExitCode.Success;
+            }
+
+            var bakeId = Guid.NewGuid().ToString("N");
+            lock (s_Lock)
+            {
+                s_Tracking = true;
+                s_BakeId = bakeId;
+                s_StartedUtc = DateTime.UtcNow;
+            }
+
+            WriteStatus(new NavMeshBakeStatus
+            {
+                Status = "baking",
+                BakeId = bakeId,
+                StartedUtcTicks = s_StartedUtc.Ticks
+            });
+
+            NavMeshBuilder.BuildNavMeshAsync();
+            cmd.Result.Write(new { status = "baking", bakeId });
+            return ExitCode.Success;
+        }
+
+        [CliGroupCommand(Group, "Get the status of the last NavMesh bake: idle | baking | completed.", MainThreadRequired = false, Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode BakeStatus(CommandContext cmd)
+        {
+            cmd.Result.Write(StatusFileReader.ReadOrIdle(StatusFile));
+            return ExitCode.Success;
+        }
+
+        [CliGroupCommand(Group, "Cancel an in-progress NavMesh bake (NavMeshBuilder.Cancel()).", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.Additive)]
+        internal static ExitCode CancelBake(CommandContext cmd)
+        {
+            var wasRunning = NavMeshBuilder.isRunning;
+            if (wasRunning)
+                NavMeshBuilder.Cancel();
+
+            lock (s_Lock)
+            {
+                if (s_Tracking)
+                {
+                    var ms = (int)Math.Max(0, (DateTime.UtcNow - s_StartedUtc).TotalMilliseconds);
+                    WriteStatus(new NavMeshBakeStatus
+                    {
+                        Status = "completed",
+                        Result = "cancelled",
+                        BakeId = s_BakeId,
+                        BakeTimeMs = ms
+                    });
+                    s_Tracking = false;
+                }
+            }
+
+            cmd.Result.Write(new { cancelled = wasRunning });
+            return ExitCode.Success;
+        }
+
+        [CliGroupCommand(Group, "Clear the baked NavMesh for the open scene(s). Destructive: requires confirm=true.", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.Destructive)]
+        internal static ExitCode ClearBake(CommandContext cmd,
+            [CliArg("confirm", "Must be true to actually clear (destructive, not undoable via Unity's Undo).")] bool confirm = false,
+            [CliArg("dry-run", "If true, report what would be cleared without clearing.")] bool dryRun = false)
+        {
+            if (!confirm)
+            {
+                cmd.Log.Error("Refusing to clear the NavMesh. Pass confirm=true (destructive, not undoable via Unity's Undo).");
+                return ExitCode.InvalidUsage;
+            }
+
+            if (dryRun)
+            {
+                cmd.Result.Write(new { status = "dry_run", wouldClear = true });
+                return ExitCode.Success;
+            }
+
+            NavMeshBuilder.ClearAllNavMeshes();
+            cmd.Result.Write(new { cleared = true });
+            return ExitCode.Success;
+        }
+
+        #endregion
+
+        #region settings
+
+        [CliGroupCommand(Group, "Read the default agent's legacy NavMesh bake settings (agentRadius/Height/Slope/Climb, minRegionArea, voxelSize).", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode GetSettings(CommandContext cmd)
+        {
+            cmd.Result.Write(ReadNavMeshSettings());
+            return ExitCode.Success;
+        }
+
+        [CliGroupCommand(Group, "Apply a subset of legacy NavMesh bake settings to the default agent. Returns { applied[], unknown[] }.", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.Idempotent)]
+        internal static ExitCode SetSettings(CommandContext cmd,
+            [CliArg("settings", "JSON object with a subset of NavMesh fields to set (same names as " + CommandNames.NavmeshGetSettings + ").", Required = true)] JObject settings,
+            [CliArg("dry-run", "If true, validate the keys and report applied/unknown without changing anything.")] bool dryRun = false)
+        {
+            if (settings == null)
+            {
+                cmd.Log.Error("settings is required (a JSON object of NavMesh fields to set).");
+                return ExitCode.InvalidUsage;
+            }
+
+            // NavMeshBuilder.navMeshSettingsObject is a UnityEngine.Object (the Navigation window's
+            // settings holder); wrap it in a SerializedObject to read/write the m_BuildSettings fields.
+            var settingsObject = NavMeshBuilder.navMeshSettingsObject;
+            if (settingsObject == null)
+            {
+                cmd.Log.Error("Could not access the legacy NavMesh settings object.");
+                return ExitCode.Failed;
+            }
+
+            var so = new SerializedObject(settingsObject);
+            so.Update();
+
+            var applied = new List<string>();
+            var unknown = new List<string>();
+
+            foreach (var prop in settings.Properties())
+            {
+                if (TryApply(so, prop.Name, prop.Value, dryRun))
+                    applied.Add(prop.Name);
+                else
+                    unknown.Add(prop.Name);
+            }
+
+            if (!dryRun && applied.Count > 0)
+                so.ApplyModifiedPropertiesWithoutUndo();
+
+            if (unknown.Count > 0)
+                cmd.Log.Warning($"Ignored unknown NavMesh setting(s): {string.Join(", ", unknown)}.");
+
+            cmd.Result.Write(new { applied = applied.ToArray(), unknown = unknown.ToArray(), dryRun });
+            return ExitCode.Success;
+        }
+
+        /// <summary>
+        /// Guarded stub for the AI Navigation package (<c>com.unity.ai.navigation</c>) NavMeshSurface
+        /// bake path. We never reference that assembly, so probe for the type by reflection; it fails
+        /// either way, saying whether the package is absent or the bake is not implemented yet.
+        /// </summary>
+        [CliGroupCommand(Group, "Bake NavMeshSurface components (AI Navigation package). v1 stub: fails, saying whether the package is absent or the bake is not implemented yet.", Tags = new[] { "baking/navmesh" }, Effect = CommandEffect.Additive)]
+        internal static ExitCode BakeSurfaces(CommandContext cmd)
+        {
+            var surfaceType = Type.GetType("Unity.AI.Navigation.NavMeshSurface, Unity.AI.Navigation")
+                ?? Type.GetType("UnityEngine.AI.NavMeshSurface, Unity.AI.Navigation");
+
+            if (surfaceType == null)
+                cmd.Log.Error("The AI Navigation package (com.unity.ai.navigation) is not installed. " +
+                              "NavMeshSurface-based baking is out of scope for v1; use " + CommandNames.NavmeshBake + " for the built-in baker.");
+            else
+                cmd.Log.Error("AI Navigation package detected, but NavMeshSurface baking is not implemented in v1 (follow-up). Use " + CommandNames.NavmeshBake + ".");
+            return ExitCode.Failed;
+        }
+
+        #endregion
+
+        #region completion / reload bookkeeping
+
+        static void OnUpdate()
+        {
+            lock (s_Lock)
+            {
+                if (s_Tracking && !NavMeshBuilder.isRunning)
+                    Finish("succeeded");
+            }
+        }
+
+        // Must be called under s_Lock.
+        static void Finish(string result)
+        {
+            var ms = (int)Math.Max(0, (DateTime.UtcNow - s_StartedUtc).TotalMilliseconds);
+            WriteStatus(new NavMeshBakeStatus
+            {
+                Status = "completed",
+                Result = result,
+                BakeId = s_BakeId,
+                BakeTimeMs = ms
+            });
+            s_Tracking = false;
+        }
+
+        static void OnReload()
+        {
+            if (!File.Exists(StatusFile))
+                return;
+
+            NavMeshBakeStatus prior;
+            try
+            {
+                prior = JsonConvert.DeserializeObject<NavMeshBakeStatus>(File.ReadAllText(StatusFile));
+            }
+            catch
+            {
+                return;
+            }
+
+            if (prior == null || prior.Status != "baking")
+                return;
+
+            lock (s_Lock)
+            {
+                s_BakeId = prior.BakeId;
+                s_StartedUtc = prior.StartedUtcTicks > 0 ? new DateTime(prior.StartedUtcTicks, DateTimeKind.Utc) : DateTime.UtcNow;
+                s_Tracking = true;
+                if (!NavMeshBuilder.isRunning)
+                    Finish("succeeded");
+            }
+        }
+
+        #endregion
+
+        #region settings read/write helpers
+
+        static NavMeshSettingsResult ReadNavMeshSettings()
+        {
+            var settingsObject = NavMeshBuilder.navMeshSettingsObject;
+            if (settingsObject == null)
+                return new NavMeshSettingsResult { Available = false };
+
+            var so = new SerializedObject(settingsObject);
+            so.Update();
+            var manual = FindBool(so, PropManualCellSize, false);
+            return new NavMeshSettingsResult
+            {
+                Available = true,
+                AgentRadius = FindFloat(so, PropAgentRadius, 0.5f),
+                AgentHeight = FindFloat(so, PropAgentHeight, 2f),
+                AgentSlope = FindFloat(so, PropAgentSlope, 45f),
+                AgentClimb = FindFloat(so, PropAgentClimb, 0.4f),
+                MinRegionArea = FindFloat(so, PropMinRegionArea, 2f),
+                VoxelSize = FindFloat(so, PropCellSize, 0f),
+                ManualVoxelSize = manual
+            };
+        }
+
+        static bool TryApply(SerializedObject so, string key, JToken value, bool dryRun)
+        {
+            switch (key)
+            {
+                case "agentRadius":
+                    return SetFloat(so, PropAgentRadius, value, dryRun);
+                case "agentHeight":
+                    return SetFloat(so, PropAgentHeight, value, dryRun);
+                case "agentSlope":
+                    return SetFloat(so, PropAgentSlope, value, dryRun);
+                case "agentClimb":
+                    return SetFloat(so, PropAgentClimb, value, dryRun);
+                case "minRegionArea":
+                    return SetFloat(so, PropMinRegionArea, value, dryRun);
+                case "voxelSize":
+                    // Setting an explicit voxel size implies manual override on.
+                    {
+                        var ok = SetFloat(so, PropCellSize, value, dryRun);
+                        if (ok && !dryRun)
+                        {
+                            var manual = so.FindProperty(PropManualCellSize);
+                            if (manual != null) manual.boolValue = true;
+                        }
+                        return ok;
+                    }
+                case "manualVoxelSize":
+                    return SetBool(so, PropManualCellSize, value, dryRun);
+                default:
+                    return false;
+            }
+        }
+
+        static bool SetFloat(SerializedObject so, string propPath, JToken value, bool dryRun)
+        {
+            var prop = so.FindProperty(propPath);
+            if (prop == null)
+                return false;
+            var f = value.Value<float>();
+            if (!dryRun) prop.floatValue = f;
+            return true;
+        }
+
+        static bool SetBool(SerializedObject so, string propPath, JToken value, bool dryRun)
+        {
+            var prop = so.FindProperty(propPath);
+            if (prop == null)
+                return false;
+            var b = value.Value<bool>();
+            if (!dryRun) prop.boolValue = b;
+            return true;
+        }
+
+        static float FindFloat(SerializedObject so, string propPath, float fallback)
+        {
+            var prop = so.FindProperty(propPath);
+            return prop != null ? prop.floatValue : fallback;
+        }
+
+        static bool FindBool(SerializedObject so, string propPath, bool fallback)
+        {
+            var prop = so.FindProperty(propPath);
+            return prop != null ? prop.boolValue : fallback;
+        }
+
+        #endregion
+
+        static void WriteStatus(NavMeshBakeStatus status)
+        {
+            try
+            {
+                File.WriteAllText(StatusFile, JsonConvert.SerializeObject(status));
+            }
+            catch (Exception ex)
+            {
+                PipelineLog.Warning($"[NavMeshBake] Failed to write status file: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>Status/result payload for <c>bake_navmesh</c> / <c>navmesh_bake_status</c>.</summary>
+    [Serializable]
+    class NavMeshBakeStatus
+    {
+        [JsonProperty("status")]
+        public string Status { get; set; }
+
+        [JsonProperty("bakeId")]
+        public string BakeId { get; set; }
+
+        [JsonProperty("result", NullValueHandling = NullValueHandling.Ignore)]
+        public string Result { get; set; }
+
+        [JsonProperty("bakeTimeMs")]
+        public int BakeTimeMs { get; set; }
+
+        [JsonProperty("startedUtcTicks")]
+        public long StartedUtcTicks { get; set; }
+    }
+
+    /// <summary>Result of <c>get_navmesh_settings</c> (default-agent legacy bake settings).</summary>
+    [Serializable]
+    class NavMeshSettingsResult
+    {
+        [JsonProperty("available")]
+        public bool Available { get; set; }
+
+        [JsonProperty("agentRadius")]
+        public float AgentRadius { get; set; }
+
+        [JsonProperty("agentHeight")]
+        public float AgentHeight { get; set; }
+
+        [JsonProperty("agentSlope")]
+        public float AgentSlope { get; set; }
+
+        [JsonProperty("agentClimb")]
+        public float AgentClimb { get; set; }
+
+        [JsonProperty("minRegionArea")]
+        public float MinRegionArea { get; set; }
+
+        [JsonProperty("voxelSize")]
+        public float VoxelSize { get; set; }
+
+        [JsonProperty("manualVoxelSize")]
+        public bool ManualVoxelSize { get; set; }
+    }
+}

@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using Unity.Pipeline.Commands;
+using Unity.Pipeline.Editor.Authoring;
+using Unity.Pipeline.Models;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Rendering;
+using static Unity.Pipeline.Editor.Commands.CommandFailure;
+
+namespace Unity.Pipeline.Editor.Commands.Materials
+{
+    static class ShaderCommands
+    {
+        const string Group = "material";
+
+        [CliGroupCommand(Group,
+            "Discover available shaders so an agent can pick a valid name for " + CommandNames.MaterialSetProperties + " / " + CommandNames.AssetCreate + ". Returns [{ name, assetPath|null, isBuiltin, isSupported }].",
+            Tags = new[] { "materials/shaders" },
+            Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode ListShaders(CommandContext cmd,
+            [CliArg("filter", "Case-insensitive substring matched against the shader name (e.g. \"URP\", \"Lit\").")] string filter = null,
+            [CliArg("include-builtin", "Include built-in/engine shaders (those with no project asset path). Default true.")] bool includeBuiltin = true,
+            [CliArg("limit", "Maximum number of shaders to return (default 200).")] int limit = 200)
+        {
+            if (limit <= 0)
+                limit = 200;
+
+            var written = 0;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            // AssetDatabase.FindAssets("t:Shader") enumerates project + package shaders (each with an
+            // asset path); ShaderUtil.GetAllShaderInfo() additionally surfaces built-in engine shaders
+            // that have no asset path (e.g. "Standard", "Sprites/Default"). Merge both, dedup by name.
+            foreach (var guid in AssetDatabase.FindAssets("t:Shader"))
+            {
+                cmd.CancellationToken.ThrowIfCancellationRequested();
+
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path))
+                    continue;
+                var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+                if (shader == null)
+                    continue;
+
+                if (!seen.Add(shader.name))
+                    continue;
+
+                if (!PassesFilter(shader.name, filter))
+                    continue;
+
+                cmd.Result.WriteRecord(new ShaderInfo
+                {
+                    Name = shader.name,
+                    AssetPath = path,
+                    IsBuiltin = false,
+                    IsSupported = shader.isSupported,
+                });
+
+                if (++written >= limit)
+                    return ExitCode.Success;
+            }
+
+            if (includeBuiltin)
+            {
+                // GetAllShaderInfo() enumerates every shader the editor knows about, including built-in
+                // engine shaders that have no project/package asset path. Any name NOT already added by
+                // the FindAssets("t:Shader") pass above is a built-in (assetPath null). `info.supported`
+                // already reflects Shader::IsSupported(), so we don't re-run Shader.Find per entry.
+                foreach (var info in ShaderUtil.GetAllShaderInfo())
+                {
+                    if (!seen.Add(info.name))
+                        continue;
+
+                    if (!PassesFilter(info.name, filter))
+                        continue;
+
+                    cmd.Result.WriteRecord(new ShaderInfo
+                    {
+                        Name = info.name,
+                        AssetPath = null,
+                        IsBuiltin = true,
+                        IsSupported = info.supported,
+                    });
+
+                    if (++written >= limit)
+                        break;
+                }
+            }
+
+            return ExitCode.Success;
+        }
+
+        [CliGroupCommand(Group,
+            "Introspect a shader's declared property list (name, description, type Color|Vector|Float|Range|TexEnv|Int, range, textureDimension, flags). Provide 'shader' (by name) OR 'material' (read the shader off that material).",
+            Tags = new[] { "materials/shaders" },
+            Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode GetShaderProperties(CommandContext cmd,
+            [CliArg("shader", "Shader name (e.g. \"Universal Render Pipeline/Lit\"). Provide this OR 'material'.")] string shader = null,
+            [CliArg("material", "Reference to a material to read the shader from instead of naming it. Provide this OR 'shader'.")] ObjectRef material = null)
+        {
+            Shader resolved;
+
+            if (!string.IsNullOrWhiteSpace(shader))
+            {
+                resolved = Shader.Find(shader);
+                if (resolved == null)
+                    return Fail(cmd, ExitCode.NotFound, MaterialCommands.ShaderNotFoundMessage(shader));
+            }
+            else if (material != null && !material.IsEmpty)
+            {
+                var code = MaterialCommands.TryResolveMaterial(material, out var mat, out _, out var error);
+                if (code != ExitCode.Success)
+                    return Fail(cmd, code, error);
+
+                resolved = mat.shader;
+                if (resolved == null)
+                    return Fail(cmd, ExitCode.NotFound, $"Material '{material}' has no shader assigned.");
+                cmd.Log.Info($"Material '{material}' uses shader '{resolved.name}'.");
+            }
+            else
+            {
+                return Fail(cmd, ExitCode.InvalidUsage, "Provide either 'shader' (a shader name) or 'material' (a material reference).");
+            }
+
+            int count = resolved.GetPropertyCount();
+            for (int i = 0; i < count; i++)
+            {
+                var propType = resolved.GetPropertyType(i);
+                var entry = new ShaderPropertyInfo
+                {
+                    Name = resolved.GetPropertyName(i),
+                    Description = resolved.GetPropertyDescription(i),
+                    Type = MaterialValueConverter.TypeLabel(propType),
+                    Flags = DescribeFlags(resolved.GetPropertyFlags(i)),
+                };
+
+                if (propType == ShaderPropertyType.Range)
+                {
+                    var limits = resolved.GetPropertyRangeLimits(i);
+                    entry.Range = new MaterialRange
+                    {
+                        Min = limits.x,
+                        Max = limits.y,
+                    };
+                }
+
+                if (propType == ShaderPropertyType.Texture)
+                    entry.TextureDimension = resolved.GetPropertyTextureDimension(i).ToString();
+
+                cmd.Result.WriteRecord(entry);
+            }
+
+            return ExitCode.Success;
+        }
+
+
+        private static bool PassesFilter(string name, string filter)
+        {
+            if (string.IsNullOrWhiteSpace(filter))
+                return true;
+            return name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Decompose a <see cref="ShaderPropertyFlags"/> bitmask into its individual flag names (the
+        /// enum is a [Flags] type). <c>None</c> is reported as an empty list rather than ["None"].
+        /// </summary>
+        private static List<string> DescribeFlags(ShaderPropertyFlags flags)
+        {
+            var list = new List<string>();
+            if (flags == ShaderPropertyFlags.None)
+                return list;
+
+            foreach (ShaderPropertyFlags flag in Enum.GetValues(typeof(ShaderPropertyFlags)))
+            {
+                if (flag == ShaderPropertyFlags.None)
+                    continue;
+                if ((flags & flag) == flag)
+                    list.Add(flag.ToString());
+            }
+
+            return list;
+        }
+    }
+}

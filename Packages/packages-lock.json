@@ -132,9 +132,9 @@
       "url": "https://packages.unity.com"
     },
     "com.unity.pipeline": {
-      "version": "https://github.cds.internal.unity3d.com/unity/com.unity.pipeline.git?path=/packages/com.unity.pipeline#release/1.1",
+      "version": "file:com.unity.pipeline",
       "depth": 0,
-      "source": "git",
+      "source": "embedded",
       "dependencies": {
         "com.unity.test-framework": "1.1.33",
         "com.unity.modules.jsonserialize": "1.0.0",
@@ -142,8 +142,7 @@
         "com.unity.nuget.mono-cecil": "1.11.6",
         "com.unity.modules.uielements": "1.0.0",
         "com.unity.modules.screencapture": "1.0.0"
-      },
-      "hash": "ef93ec73e53fda894efcda1d5d9a75ab547478f0"
+      }
     },
     "com.unity.postprocessing": {
       "version": "3.5.4",
@@ -449,6 +448,7 @@
       "depth": 0,
       "source": "builtin",
       "dependencies": {
+        "com.unity.modules.ui": "1.0.0",
         "com.unity.modules.imgui": "1.0.0",
         "com.unity.modules.jsonserialize": "1.0.0",
         "com.unity.modules.hierarchycore": "1.0.0",

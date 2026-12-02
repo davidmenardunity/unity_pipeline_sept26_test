@@ -1,0 +1,69 @@
+using System.Collections.Generic;
+using Unity.Pipeline.Commands;
+using UnityEditor;
+using UnityEngine;
+
+namespace Unity.Pipeline.Editor.Commands.ProjectSettings
+{
+    static class TimeSettingsCommands
+    {
+        const string Domain = "time";
+        const string Group = "settings." + Domain;
+
+        [CliGroupCommand(Group, "Read Time settings (fixed-delta-time, maximum-delta-time, time-scale).", MainThreadRequired = true, Tags = new[] { "settings/time" }, Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode Get(CommandContext cmd) => ProjectSettingsCommand.Get(cmd, Domain, Read);
+
+        [CliGroupCommand(Group, "Change Time settings. Requires confirm=true; use dry-run to preview. Not undoable via Ctrl+Z. Not saved to disk until the project is saved.", MainThreadRequired = true, Tags = new[] { "settings/time" }, Effect = CommandEffect.Destructive)]
+        internal static ExitCode Set(CommandContext cmd,
+            [CliArg("settings", "Fields to change; omitted fields are left unchanged.")] TimeSettingsInput settings = null,
+            [CliArg("confirm", "Apply the change. Without it the call is refused.")] bool confirm = false,
+            [CliArg("dry-run", "Preview the change without applying it.")] bool dryRun = false)
+        {
+            if (settings == null)
+                return ProjectSettingsCommand.Fail(cmd, ExitCode.InvalidUsage, "No 'settings' object provided.");
+
+            var changes = new List<string>();
+
+            if (settings.FixedDeltaTime.HasValue && !Mathf.Approximately(settings.FixedDeltaTime.Value, Time.fixedDeltaTime))
+                changes.Add($"fixed-delta-time {Time.fixedDeltaTime} -> {settings.FixedDeltaTime.Value}");
+            if (settings.MaximumDeltaTime.HasValue && !Mathf.Approximately(settings.MaximumDeltaTime.Value, Time.maximumDeltaTime))
+                changes.Add($"maximum-delta-time {Time.maximumDeltaTime} -> {settings.MaximumDeltaTime.Value}");
+            if (settings.TimeScale.HasValue && !Mathf.Approximately(settings.TimeScale.Value, Time.timeScale))
+                changes.Add($"time-scale {Time.timeScale} -> {settings.TimeScale.Value}");
+
+            if (changes.Count == 0)
+                return ProjectSettingsCommand.NoChanges(cmd, Domain, Read);
+
+            var planText = "Set time settings: " + string.Join("; ", changes);
+
+            void Apply()
+            {
+                if (settings.FixedDeltaTime.HasValue) Time.fixedDeltaTime = settings.FixedDeltaTime.Value;
+                if (settings.MaximumDeltaTime.HasValue) Time.maximumDeltaTime = settings.MaximumDeltaTime.Value;
+                if (settings.TimeScale.HasValue) Time.timeScale = settings.TimeScale.Value;
+            }
+
+            return ProjectSettingsCommand.Apply(cmd, Domain, confirm, dryRun, settings, () => planText, Apply, Read);
+        }
+
+        static Dictionary<string, object> Read() => new Dictionary<string, object>
+        {
+            ["fixed-delta-time"] = Time.fixedDeltaTime,
+            ["maximum-delta-time"] = Time.maximumDeltaTime,
+            ["time-scale"] = Time.timeScale
+        };
+    }
+
+    /// <summary>Time settings to change. Null/omitted fields are left unchanged.</summary>
+    class TimeSettingsInput : IStructuredCommandInput
+    {
+        [CliArg("fixed-delta-time", "Fixed timestep in seconds (e.g. 0.02).")]
+        public float? FixedDeltaTime { get; set; }
+
+        [CliArg("maximum-delta-time", "Maximum allowed timestep in seconds.")]
+        public float? MaximumDeltaTime { get; set; }
+
+        [CliArg("time-scale", "Time scale (1 = real-time).")]
+        public float? TimeScale { get; set; }
+    }
+}

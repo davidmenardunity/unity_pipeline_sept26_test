@@ -1,0 +1,25 @@
+{
+	"name": "com.unity.pipeline",
+	"displayName":"Unity Pipeline",
+	"version": "1.1.0",
+	"unity": "6000.0",
+	"category": "Pipeline",
+	"description": "This package allows application (cli, agent or other) to connect to the editor or a running game and execute commands (build, run_tests, play/pause, methodreload)",
+	"keywords": [
+		"pipeline",
+		"connected",
+		"authoring",
+		"methodreload"
+	],
+	"dependencies": {
+		"com.unity.test-framework": "1.1.33",
+		"com.unity.modules.jsonserialize": "1.0.0",
+		"com.unity.nuget.newtonsoft-json": "3.0.2",
+		"com.unity.nuget.mono-cecil": "1.11.6",
+		"com.unity.modules.uielements": "1.0.0",
+		"com.unity.modules.screencapture": "1.0.0"
+	},
+	"relatedPackages": {
+		"com.unity.pipeline.tests": "0.0.0"
+	}
+}
