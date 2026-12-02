@@ -93,6 +93,15 @@
   <assembly fullname="UnityEngine.VehiclesModule" preserve="all"/>
   <assembly fullname="UnityEngine.VideoModule" preserve="all"/>
   <assembly fullname="UnityEngine.VirtualTexturingModule" preserve="all"/>
+  <assembly fullname="UnityEngine.WebGLModule" preserve="all"/>
   <assembly fullname="UnityEngine.WindModule" preserve="all"/>
   <assembly fullname="UnityEngine.XRModule" preserve="all"/>
+  <assembly fullname="UnityEngine.AnimationCoreModule" preserve="all"/>
+  <assembly fullname="UnityEngine.CommandStateObserverModule" preserve="all"/>
+  <assembly fullname="UnityEngine.EntitiesPropertiesModule" preserve="all"/>
+  <assembly fullname="UnityEngine.LocalizationRuntimeModule" preserve="all"/>
+  <assembly fullname="UnityEngine.ScriptingReflectionModule" preserve="all"/>
+  <assembly fullname="UnityEngine.SmartStringsModule" preserve="all"/>
+  <assembly fullname="UnityEngine.TimelineFoundationModule" preserve="all"/>
+  <assembly fullname="UnityEngine.TLSModule" preserve="all"/>
 </linker>

@@ -146,6 +146,9 @@ api.MapDelete("/token", (Pipelines p) =>
 // Kept like the first one (encrypted for this Windows user), and never sent back.
 api.MapPost("/collab-token", async (Pipelines p, PastedToken body, CancellationToken ct) =>
 {
+    // A token for comments is a user's: with a service account signed in, it would mix two identities.
+    if (p.Default.IsServiceAccount)
+        return Results.Conflict(new { error = "signed in with a service account: comments use the service account too. Sign in with a user token to use a token for comments." });
     var token = Pipelines.CleanToken(body.Token);
     if (token.Length == 0) return Results.BadRequest(new { error = "paste a bearer token" });
     // A Genesis access token is opaque (not a JWT): take any single token of a plausible length.
@@ -1070,7 +1073,9 @@ sealed class Pipelines
             environmentId = config.EnvironmentId,
             token = token is null ? null : new { token.Kind, token.ExpiresAt, token.IsExpired, token.Issuer, token.Audience, token.KeyId },
             tokenSource = pastedToken is not null ? "pasted" : token is null ? null : "file",
-            collaborationToken = collaborationToken is null ? null
+            identity = config.Token.StartsWith("Basic ", StringComparison.Ordinal) ? "service_account" : config.Token.Length > 0 ? "user" : null,
+            // Only a user's sign-in uses a token for comments; a service account's is kept on disk but unused.
+            collaborationToken = collaborationToken is null || config.Token.StartsWith("Basic ", StringComparison.Ordinal) ? null
                 : TokenInfo.Inspect(collaborationToken) is var c ? new { c.Kind, c.ExpiresAt, c.IsExpired, c.Issuer } : null,
         };
     }

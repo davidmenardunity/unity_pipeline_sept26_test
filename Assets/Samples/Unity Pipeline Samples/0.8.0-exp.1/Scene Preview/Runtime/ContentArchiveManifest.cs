@@ -25,6 +25,12 @@ namespace Unity.Pipeline.Samples.ScenePreview
     {
         public const string ManifestFileName = "archive_manifest.json";
 
+        // The JSON keys, as com.unity.pipeline 1.1 writes them (from its private fields). The importer writes the same.
+        public const int Version = 1;
+        public const string VersionKey = "m_Version";
+        public const string ContentFileNameKey = "m_ContentFileName";
+        public const string RequiresDefaultResourcesKey = "m_RequiresDefaultResources";
+
         // mountPath is ArchiveHandle.GetMountPath() (ends with a trailing separator). Returns default
         // ManifestData if the archive contains no manifest.
         public static ManifestData ReadManifest(string mountPath)
@@ -44,9 +50,10 @@ namespace Unity.Pipeline.Samples.ScenePreview
             var text = Encoding.UTF8.GetString(bytes)
                 .Replace(" ", string.Empty).Replace("\n", string.Empty)
                 .Replace("\r", string.Empty).Replace("\t", string.Empty);
-            manifest.requiresDefaultResources = text.Contains("\"requiresDefaultResources\":true");
+            // The format com.unity.pipeline 1.1 writes: {"m_Version":1,"m_ContentFileName":"…","m_RequiresDefaultResources":true}.
+            manifest.requiresDefaultResources = text.Contains($"\"{RequiresDefaultResourcesKey}\":true");
 
-            const string nameKey = "\"contentFileName\":\"";
+            var nameKey = $"\"{ContentFileNameKey}\":\"";
             var idx = text.IndexOf(nameKey, StringComparison.Ordinal);
             if (idx >= 0)
             {

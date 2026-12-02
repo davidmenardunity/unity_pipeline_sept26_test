@@ -69,7 +69,7 @@ html, body { height: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/1.4 var(--font-ui);
   -webkit-font-smoothing: antialiased;
-  display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -218,7 +218,7 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
 /* ── views ─────────────────────────────────────────────── */
 /* Fixed rows: hidden elements (the banner, other examples) mustn't shift the layout. */
 .tabrow { grid-row: 1; } .topbar { grid-row: 2; } .notices { grid-row: 3; } .view { grid-row: 4; } .status { grid-row: 5; }
-.view { min-height: 0; }
+.view { min-height: 0; min-width: 0; }
 .work { display: grid; min-height: 0; }
 /* The asset panel starts at half the window; the splitter resizes it (--insp-w). */
 .explorer { grid-template-columns: 250px minmax(0, 1fr) 4px var(--insp-w, 50vw); }

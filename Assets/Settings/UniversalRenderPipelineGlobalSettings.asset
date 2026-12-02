@@ -79,11 +79,32 @@ MonoBehaviour:
       - rid: 2463307833093390344
       - rid: 2463307833093390345
       - rid: 2463307833093390346
-      - rid: 8690464080410181632
-      - rid: 8690464080410181633
+      - rid: 8690464099030532338
     m_RuntimeSettings:
-      m_List: []
-  m_AssetVersion: 18
+      m_List:
+      - rid: 6852985685364965378
+      - rid: 6852985685364965380
+      - rid: 6852985685364965381
+      - rid: 6852985685364965384
+      - rid: 6852985685364965392
+      - rid: 6852985685364965394
+      - rid: 8712630790384254976
+      - rid: 5585279916804669444
+      - rid: 5585279916804669448
+      - rid: 5585279916804669449
+      - rid: 5585279916804669450
+      - rid: 5585279916804669453
+      - rid: 5585279916804669454
+      - rid: 5585279916804669456
+      - rid: 2463307833093390336
+      - rid: 2463307833093390338
+      - rid: 2463307833093390339
+      - rid: 2463307833093390340
+      - rid: 2463307833093390343
+      - rid: 2463307833093390345
+      - rid: 2463307833093390346
+      - rid: 8690464099030532338
+  m_AssetVersion: 17
   m_ObsoleteDefaultVolumeProfile: {fileID: 0}
   m_RenderingLayerNames:
   - Light Layer default
@@ -141,7 +162,7 @@ MonoBehaviour:
       type: {class: URPExposureSettings, ns: UnityEngine.Rendering.Universal, asm: Unity.RenderPipelines.Universal.Runtime}
       data:
         version: 1
-        m_UseExposure: 1
+        m_UseExposure: 0
     - rid: 2463307833093390340
       type: {class: URPShadowBiasSettings, ns: UnityEngine.Rendering.Universal, asm: Unity.RenderPipelines.Universal.Runtime}
       data:
@@ -552,20 +573,11 @@ MonoBehaviour:
         _sixFaceSkyBoxMesh: {fileID: 4300000, guid: a80925ceebd011741b42509226cefc74, type: 2}
         _buildLightGridShader: {fileID: 7200000, guid: 16e47c1641bd0104e92b624601457bb0, type: 3}
         _solidColorShader: {fileID: 4800000, guid: 3765a7ac691541038de4d587b94ae768, type: 3}
-    - rid: 8690464080410181632
+    - rid: 8690464099030532338
       type: {class: URPLightFalloffSettings, ns: UnityEngine.Rendering.Universal, asm: Unity.RenderPipelines.Universal.Runtime}
       data:
         m_Version: 1
         m_LightFalloffMode: 0
-    - rid: 8690464080410181633
-      type: {class: DynamicAmbientProbeResources, ns: UnityEngine.Rendering, asm: Unity.DynamicAmbientProbe.Runtime}
-      data:
-        m_Version: 1
-        m_ConvolutionShader: {fileID: 4800000, guid: d1ca76367e244b52973b2ff3dd72004e, type: 3}
-        m_PackedProbeCopyShader: {fileID: 7200000, guid: b145bdc644d145209f83058ac9d8c385, type: 3}
-        m_SkyBoxMesh: {fileID: 4300000, guid: 0529e6c5f6dea8c4a8c2835ed7de57cb, type: 2}
-        m_SixFaceSkyBoxMesh: {fileID: 4300000, guid: a80925ceebd011741b42509226cefc74, type: 2}
-        m_SolidColorShader: {fileID: 4800000, guid: 3765a7ac691541038de4d587b94ae768, type: 3}
     - rid: 8712630790384254976
       type: {class: RenderGraphUtilsResources, ns: UnityEngine.Rendering.RenderGraphModule.Util, asm: Unity.RenderPipelines.Core.Runtime}
       data:

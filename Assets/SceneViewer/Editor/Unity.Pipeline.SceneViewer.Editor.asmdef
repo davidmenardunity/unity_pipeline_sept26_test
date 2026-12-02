@@ -3,6 +3,7 @@
     "rootNamespace": "Unity.Pipeline.SceneViewer.Editor",
     "references": [
         "Unity.Pipeline.SceneViewer",
+        "Unity.Pipeline.Editor",
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.RenderPipelines.Core.Runtime"
     ],

@@ -194,11 +194,14 @@
         <dl class="kv">
           <dt>Environment</dt><dd id="cfgEnv">…</dd>
           <dt>Signed in with</dt><dd id="cfgToken" class="muted">…</dd>
+          <dt>Comments</dt><dd id="cfgCollabToken" class="muted">…</dd>
         </dl>
         <div class="card-actions">
           <button id="changeToken" class="btn small primary" type="button" title="Paste a new bearer token (saved encrypted for your Windows account)">Paste a token…</button>
           <button id="serviceAccount" class="btn small" type="button" title="Sign in with a service account's key id and secret">Use a service account…</button>
           <button id="forgetToken" class="btn small" type="button" hidden title="Forget the token or key saved in the app and use the one in .env">Forget saved sign-in</button>
+          <button id="collabToken" class="btn small" type="button" title="Paste a Genesis access token for comments (Collaboration refuses the pipeline token); saved encrypted for your Windows account">Paste a comments token…</button>
+          <button id="forgetCollabToken" class="btn small" type="button" hidden title="Forget the token used for comments">Forget comments token</button>
           <button id="reload" class="btn small ghost" type="button" title="Re-read .env">Reload .env</button>
         </div>
       </section>

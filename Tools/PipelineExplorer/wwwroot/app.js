@@ -336,6 +336,14 @@ async function loadConfig() {
   $("cfgToken").textContent = !c.token ? "Nothing yet." : `${c.token.kind ?? "token"}${c.token.keyId ? ` ${c.token.keyId}` : ""}, ${from}` +
     (c.token.expiresAt ? `; ${c.token.isExpired ? "expired" : "expires"} ${new Date(c.token.expiresAt).toLocaleString()}` : "");
   $("forgetToken").hidden = c.tokenSource !== "pasted";
+  const ct = c.collaborationToken;
+  const sa = c.identity === "service_account";
+  $("cfgCollabToken").textContent = sa ? "The service account (one identity: no user token for comments)."
+    : !ct ? "No token: comments use the sign-in above, which Collaboration may refuse."
+    : `${!ct.kind || ct.kind === "unknown" ? "Genesis access token" : ct.kind}, saved in the app` + (ct.expiresAt ? `; ${ct.isExpired ? "expired" : "expires"} ${new Date(ct.expiresAt).toLocaleString()}` : "");
+  $("collabToken").textContent = ct ? "Change comments token…" : "Paste a comments token…";
+  $("collabToken").hidden = sa;
+  $("forgetCollabToken").hidden = sa || !ct;
   renderConfigHealth();
   renderWhere();
   if (c.missing.includes("UNITY_JWT") || c.token?.isExpired) {
@@ -1095,6 +1103,12 @@ function wireConfig() {
   $("token").addEventListener("click", pasteToken);
   $("changeToken").addEventListener("click", pasteToken);
   $("serviceAccount").addEventListener("click", signInServiceAccount);
+  $("collabToken").addEventListener("click", async () => { if (await useCollaborationToken()) loadConfig(); });
+  $("forgetCollabToken").addEventListener("click", async () => {
+    if (!(await ask({ title: "Forget the comments token?", message: "Comments go back to using the sign-in token.", ok: "Forget" }))) return;
+    try { await call("DELETE", "/api/collab-token"); Collab.changed++; } catch (e) { banner(describeError(e)); return; }
+    loadConfig();
+  });
   $("forgetToken").addEventListener("click", async () => {
     if (!(await ask({ title: "Forget the saved sign-in?", message: "The app goes back to the token or service account in .env.", ok: "Forget" }))) return;
     try { await call("DELETE", "/api/token"); } catch (e) { banner(describeError(e)); return; }

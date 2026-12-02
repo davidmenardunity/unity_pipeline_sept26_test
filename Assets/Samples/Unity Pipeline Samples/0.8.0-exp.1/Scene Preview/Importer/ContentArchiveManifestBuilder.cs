@@ -10,12 +10,13 @@ namespace Unity.Pipeline.Samples.ScenePreview.Importer
     {
         public static string WriteManifest(string outputFolder, bool requiresDefaultResources, string contentFileName)
         {
-            var manifest = new ManifestData
-            {
-                contentFileName = contentFileName,
-                requiresDefaultResources = requiresDefaultResources
-            };
-            var json = JsonUtility.ToJson(manifest, prettyPrint: true);
+            // The same keys and order as com.unity.pipeline 1.1, ending with the bool: the archive's VFS read
+            // drops the final byte, so only the closing brace is lost.
+            var json = "{\n" +
+                $"    \"{ContentArchiveManifest.VersionKey}\": {ContentArchiveManifest.Version},\n" +
+                $"    \"{ContentArchiveManifest.ContentFileNameKey}\": \"{contentFileName}\",\n" +
+                $"    \"{ContentArchiveManifest.RequiresDefaultResourcesKey}\": {(requiresDefaultResources ? "true" : "false")}\n" +
+                "}";
             var manifestPath = Path.Combine(outputFolder, ContentArchiveManifest.ManifestFileName);
             File.WriteAllText(manifestPath, json);
             return manifestPath;

@@ -240,9 +240,10 @@ function collabErrorEl(e, retry) {
     h("p", {}, e.needsToken ? h("b", {}, "Collaboration refused the token. ") : null, e.message),
     e.needsToken ? h("p", { class: "muted small" }, App.config?.collaborationToken
       ? "The token for comments was refused too: it may have expired."
+      : App.config?.identity === "service_account" ? "Comments use the service account's own token: it needs a role that Collaboration accepts on this project."
       : "Comments live in Unity Cloud Collaboration, which takes a Genesis access token, not the pipeline's user JWT.") : null,
     h("div", { class: "actions" },
-      e.needsToken ? h("button", { class: "btn small primary", onclick: async () => { if (await useCollaborationToken()) retry(); } }, "Use a token for comments…") : null,
+      e.needsToken && App.config?.identity !== "service_account" ? h("button", { class: "btn small primary", onclick: async () => { if (await useCollaborationToken()) retry(); } }, "Use a token for comments…") : null,
       h("button", { class: "btn small", onclick: retry }, "Retry"))));
 }
 
@@ -527,7 +528,7 @@ const StageComments = {
     if (!hint) { hint = h("div", { class: "annot-hint" }); stage.append(hint); }
     hint.hidden = !active || (this.mode === "none" && !this.error);
     const err = this.error && sdkError(this.error);
-    put(hint, err ? [h("span", {}, `Comments: ${err.text}`), err.needsToken
+    put(hint, err ? [h("span", {}, `Comments: ${err.text}`), err.needsToken && App.config?.identity !== "service_account"
         ? h("button", { class: "btn small", type: "button", onclick: async () => { if (await useCollaborationToken()) { this.error = null; this.reload(); } } }, "Use a token for comments…") : null]
       : this.mode === "pin" ? (this.draft ? "Write the comment, or click elsewhere to move the pin." : "Click the model (or the ground) where the comment goes. Wheel zooms; the camera holds still.")
       : this.mode === "draw" ? (this.draft ? "Keep drawing, or write the comment for the drawing." : "Drag to draw on the model. Strokes stay in place as the camera moves.") : "");

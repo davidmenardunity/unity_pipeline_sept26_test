@@ -32,6 +32,9 @@ public sealed class PipelineClient : IDisposable
 
     public PipelineConfig Config { get; }
 
+    /// <summary>Signed in with a service account key, not a user's token. Never both: see <see cref="CollaborationAsync"/>.</summary>
+    public bool IsServiceAccount => Config.Token.StartsWith("Basic ", StringComparison.Ordinal);
+
     /// <summary>Raised as each call is sent (for showing pending calls).</summary>
     public event Action<ApiCallStarted>? CallStarted;
 
@@ -432,14 +435,15 @@ public sealed class PipelineClient : IDisposable
             content = new ByteArrayContent(body);
             content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType ?? "application/json");
         }
-        // Collaboration trusts Unity Cloud tokens, not the Genesis (unity-ads) token a user may paste:
-        // a token given for it, else the configured one exchanged (a service account's project token as is).
-        var token = Config.CollaborationToken is { Length: > 0 } given
+        // One identity per sign-in. A service account uses its own project token, never a user's token for
+        // comments. A user: Collaboration trusts Unity Cloud tokens, not the Genesis (unity-ads) token they may
+        // paste, so a token given for comments, else the sign-in's own exchanged.
+        var token = IsServiceAccount ? await AccessTokenAsync(ct).ConfigureAwait(false)
+            : Config.CollaborationToken is { Length: > 0 } given
             ? given.StartsWith("eyJ", StringComparison.Ordinal) ? given
               : await ServicesTokenAsync(ct, given).ConfigureAwait(false)
                 ?? throw new PipelineApiException("POST", "genesis-token-exchange", 401, null,
                     "the token for comments couldn't be exchanged for a Unity Services token: it may have expired", null, false)
-            : Config.Token.StartsWith("Basic ", StringComparison.Ordinal) ? await AccessTokenAsync(ct).ConfigureAwait(false)
             : await ServicesTokenAsync(ct).ConfigureAwait(false) ?? Config.Token;
         return await SendAsync(method, $"{collaborationBase}/{path.TrimStart('/')}", null, content, "application/json",
             TimeSpan.FromSeconds(60), ct, token).ConfigureAwait(false);
@@ -795,8 +799,9 @@ public sealed class PipelineClient : IDisposable
         if (a.Status == 202) return null;   // still rendering after the budget
         var failure = Failure("GET", url, a.Status, a.Body);
         if (failure.CauseCode == "no_preview" || failure.Code == "no_preview") return null;
-        // A large image the preview importer couldn't make: the Editor's own thumbnail may still exist.
-        if (size == "large" && a.Status is 409 or 422 or 500)
+        // A large image the preview importer couldn't make, or made no png for (404 "Artifact 'png' not found"):
+        // the Editor's own thumbnail may still exist.
+        if (size == "large" && a.Status is 404 or 409 or 422 or 500)
             return await GetPreviewAsync(workbenchId, environmentId, revision, guid, progress, ct, "small").ConfigureAwait(false);
         throw failure;
     }

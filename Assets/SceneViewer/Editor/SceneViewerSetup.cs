@@ -80,7 +80,7 @@ namespace Unity.Pipeline.SceneViewer.Editor
         static void ArchiveSelected()
         {
             var path = AssetDatabase.GetAssetPath(Selection.activeObject);
-            var archive = PreviewSceneImporter.Produce(path);
+            var archive = SceneArchiveImporter.Produce(path);
             Debug.Log(archive != null ? $"[SceneViewerSetup] {path}: {new FileInfo(archive).Length:N0} bytes at {archive}" : $"[SceneViewerSetup] No archive for {path}");
         }
 

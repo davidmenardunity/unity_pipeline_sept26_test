@@ -18,14 +18,18 @@ MonoBehaviour:
   m_PlatformId: 84a3bb9e7420477f885e98145999eb20
   m_PlatformBuildProfile:
     rid: 7848315273849864260
+  m_SelectedPlatformGuid: 
   m_OverrideGlobalSceneList: 1
   m_Scenes:
   - m_enabled: 1
     m_path: Assets/Samples/Unity Pipeline Samples/0.8.0-exp.1/Scene Preview/VillageCorner_preview.unity
+    m_guid: 29c7fd42e9e774766a28d01c76f925e9
   m_HasScriptingDefines: 0
-  m_ScriptingDefines: []
+  m_ScriptingDefines:
+  - ENABLE_PIPELINE_SCENE_PREVIEW
   m_PlayerSettingsYaml:
     m_Settings: []
+  requiredComponents: []
   references:
     version: 2
     RefIds:
@@ -35,6 +39,7 @@ MonoBehaviour:
         m_Development: 0
         m_ConnectProfiler: 0
         m_BuildWithDeepProfilingSupport: 0
+        m_BuildWithCodeCoverage: 0
         m_AllowDebugging: 0
         m_WaitForManagedDebugger: 0
         m_ManagedDebuggerFixedPort: 0

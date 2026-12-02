@@ -134,7 +134,7 @@ MonoBehaviour:
   m_PrefilterSoftShadowsQualityMedium: 1
   m_PrefilterSoftShadowsQualityHigh: 1
   m_PrefilterSoftShadows: 0
-  m_PrefilterShadowsPCSS: 0
+  m_PrefilterShadowsPCSS: 1
   m_PrefilterScreenCoord: 1
   m_PrefilterScreenSpaceIrradiance: 1
   m_PrefilterNativeRenderPass: 1
@@ -148,7 +148,7 @@ MonoBehaviour:
   m_PrefilterExposure: 1
   m_PrefilterVolumetricFog: 1
   m_PrefilterLightFalloffQuadratic: 1
-  m_PrefilterShadowReceiverNormalBias: 0
+  m_PrefilterShadowReceiverNormalBias: 1
   m_Light2DPrefilteringMode: 0
   m_Light2DKeptVariantCombos: []
   m_ShaderVariantLogLevel: 0

@@ -16,7 +16,7 @@ using UnityEngine.SceneManagement;
 
 namespace Unity.Pipeline.SceneViewer
 {
-    // Loads a whole scene from a content archive built by PreviewSceneImporter, and lets you play it:
+    // Loads a whole scene from a content archive built by SceneArchiveImporter, and lets you play it:
     // download the .ca, mount it, load the scene's dependencies, load the scene additively and make it
     // active (its lighting, fog and skybox apply), then put a first-person ScenePlayer at its camera.
     //
@@ -113,7 +113,7 @@ namespace Unity.Pipeline.SceneViewer
             var manifest = ReadManifest(mount + "scene_manifest.txt");
             if (manifest == null || !manifest.ContainsKey("sceneFile"))
             {
-                Fail("the archive has no scene manifest: is it a scene archive (PreviewSceneImporter)?");
+                Fail("the archive has no scene manifest: is it a scene archive (SceneArchiveImporter)?");
                 yield break;
             }
 
@@ -229,7 +229,7 @@ namespace Unity.Pipeline.SceneViewer
 
         void Report2Page(string state) => Send(new Report { state = state });
 
-        // key=value lines (PreviewSceneImporter), read through the archive's virtual file system.
+        // key=value lines (SceneArchiveImporter), read through the archive's virtual file system.
         static unsafe Dictionary<string, string> ReadManifest(string vfsPath)
         {
             FileInfoResult info;

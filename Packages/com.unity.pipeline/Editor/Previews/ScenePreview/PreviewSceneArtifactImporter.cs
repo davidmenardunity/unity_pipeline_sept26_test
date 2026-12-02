@@ -29,7 +29,16 @@ namespace Unity.Pipeline.Editor.Previews
     {
         internal const string Extension = "unitypipeline_previewscene";
 
-        internal const int Version = 4;
+        // 5: scenes (.unity) go to SceneArchiveBuilder.
+        internal const int Version = 5;
+
+        /// <summary>
+        /// Builds the archive of a scene (.unity), which holds no asset objects of its own to archive. Project
+        /// code sets it from an <c>[InitializeOnLoad]</c> class, which import workers also run. It gets the
+        /// import context, the scene's path and the build target, records its own dependencies, and returns
+        /// the archive's bytes, or null after logging an import error. Unset, a scene's import fails.
+        /// </summary>
+        public static Func<AssetImportContext, string, BuildTarget, byte[]> SceneArchiveBuilder { get; set; }
 
         /// <summary>Name of the import result file holding the archive.</summary>
         public const string ArchiveArtifactName = "ca";
@@ -46,6 +55,11 @@ namespace Unity.Pipeline.Editor.Previews
             if (assetGuid.Empty())
             {
                 ctx.LogImportError($"Asset not found: {assetPath}");
+                return;
+            }
+            if (assetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+            {
+                ImportScene(ctx, assetPath, assetGuid);
                 return;
             }
             ctx.DependsOnArtifact(assetGuid);
@@ -81,6 +95,21 @@ namespace Unity.Pipeline.Editor.Previews
                 return;
 
             ScenePreviewEngine.WriteArtifact(ctx, ArchiveArtifactName, archive);
+        }
+
+        static void ImportScene(AssetImportContext ctx, string assetPath, GUID assetGuid)
+        {
+            // A scene has no import result of its own to depend on: its source file is the dependency.
+            ctx.DependsOnSourceAsset(assetGuid);
+            var builder = SceneArchiveBuilder;
+            if (builder == null)
+            {
+                ctx.LogImportError($"No scene archive builder is registered (PreviewSceneArtifactImporter.SceneArchiveBuilder), so the scene can't be archived: {assetPath}");
+                return;
+            }
+            var archive = builder(ctx, assetPath, ctx.selectedBuildTarget);
+            if (archive != null)
+                ScenePreviewEngine.WriteArtifact(ctx, ArchiveArtifactName, archive);
         }
 
         static byte[] BuildContentArchive(AssetImportContext ctx, string assetPath, GUID assetGuid,
