@@ -38,7 +38,6 @@
   </header>
 
   <div class="notices">
-    <div id="banner" class="banner" hidden></div>
     <!-- Creating a workbench, or waiting for one: visible in every example until it's done (or dismissed). -->
     <div id="wbStrip" class="wbstrip" hidden aria-live="polite"></div>
   </div>
@@ -248,6 +247,16 @@
     </div>
   </main>
 
+
+  <!-- Errors and notices: collapsed to one line above the status bar, gone when empty. -->
+  <section class="problems" id="problems" hidden aria-label="Problems">
+    <div class="problems-head">
+      <button class="problems-toggle" id="problemsToggle" type="button" aria-expanded="false" aria-controls="problemsList"></button>
+      <span class="problems-action" id="problemsAction"></span>
+      <button class="btn small" id="problemsClear" type="button" title="Dismiss all">Clear</button>
+    </div>
+    <ol class="problems-list" id="problemsList" hidden></ol>
+  </section>
 
   <footer class="status" id="status" aria-live="polite">
     <div class="now" id="now"></div>

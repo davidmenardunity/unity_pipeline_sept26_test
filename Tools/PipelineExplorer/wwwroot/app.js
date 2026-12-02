@@ -120,11 +120,78 @@ function askFields({ title, message, fields, ok = "OK", error = null }) {
   });
 }
 
+// Errors and notices go to the problems panel above the status bar instead of over the page.
+// banner(text, "error" | "info", { label, onclick }) adds one (the same text again bumps its count);
+// banner(null) clears notices and the ones that offer an action (sign in, start the service…), which
+// describe a state that has just been fixed. Plain errors stay until dismissed. Notices fade out.
+const Problems = { list: [], seq: 0, open: readPref("problems.open") ?? false };
+
 function banner(text, kind = "error", action = null) {
-  const b = $("banner");
-  b.hidden = !text;
-  b.className = "banner" + (kind === "info" ? " info" : "");
-  put(b, h("span", {}, text || ""), text && action ? h("button", { class: "btn small", onclick: action.onclick }, action.label) : null);
+  if (!text) {
+    Problems.list = Problems.list.filter((p) => p.kind === "error" && !p.action && !p.op);
+    renderProblems();
+    return;
+  }
+  addProblem({ text, kind, action });
+}
+
+function addProblem({ text, kind = "error", action = null, op = null }) {
+  let p = Problems.list.find((x) => x.text === text && x.kind === kind);
+  if (p) { p.times++; p.at = Date.now(); p.action = action ?? p.action; Problems.list = [p, ...Problems.list.filter((x) => x !== p)]; }
+  else { p = { id: ++Problems.seq, text, kind, action, op, at: Date.now(), times: 1 }; Problems.list.unshift(p); }
+  if (Problems.list.length > 50) Problems.list.length = 50;
+  clearTimeout(p.fade);
+  if (kind === "info") p.fade = setTimeout(() => dismissProblem(p.id), 10_000);
+  renderProblems();
+}
+
+function dismissProblem(id) {
+  Problems.list = Problems.list.filter((p) => p.id !== id);
+  renderProblems();
+}
+
+function renderProblems() {
+  const panel = $("problems");
+  if (!panel) return;
+  const list = Problems.list;
+  panel.hidden = !list.length;
+  if (!list.length) return;
+  const errors = list.filter((p) => p.kind === "error").length;
+  const latest = list[0];
+  panel.classList.toggle("info", !errors);
+  const toggle = $("problemsToggle");
+  toggle.setAttribute("aria-expanded", String(Problems.open));
+  toggle.title = Problems.open ? "Collapse" : "Show all";
+  put(toggle,
+    h("i", { class: `ph ${errors ? "ph-warning-circle" : "ph-info"}` }),
+    h("span", { class: "count" }, errors ? `${errors} error${errors === 1 ? "" : "s"}` : "Notice"),
+    h("span", { class: "latest" }, latest.text.split("\n")[0]),
+    h("i", { class: `ph chev ${Problems.open ? "ph-caret-down" : "ph-caret-up"}` }));
+  const act = (p) => p.action ? h("button", { class: "btn small", type: "button", onclick: () => p.action.onclick() }, p.action.label) : null;
+  put($("problemsAction"), Problems.open ? null : act(latest));
+  $("problemsList").hidden = !Problems.open;
+  if (Problems.open) put($("problemsList"), list.map((p) => h("li", { class: `problem ${p.kind}` },
+    h("i", { class: `ph ${p.kind === "error" ? "ph-warning-circle" : "ph-info"}` }),
+    h("time", { title: new Date(p.at).toLocaleString() }, new Date(p.at).toLocaleTimeString()),
+    h("span", { class: "msg" }, p.text, p.times > 1 ? h("span", { class: "times" }, `×${p.times}`) : null),
+    h("span", { class: "acts" }, act(p)),
+    h("button", { class: "dismiss", type: "button", title: "Dismiss", "aria-label": "Dismiss", onclick: () => dismissProblem(p.id) }, h("i", { class: "ph ph-x" })))));
+}
+
+function wireProblems() {
+  $("problemsToggle").addEventListener("click", () => { Problems.open = !Problems.open; writePref("problems.open", Problems.open); renderProblems(); });
+  $("problemsClear").addEventListener("click", () => { Problems.list = []; renderProblems(); });
+  // A failed operation is a problem too, with a way to its details (or its retry, when it has one).
+  const reported = new Set();
+  Ops.onChange(() => {
+    for (const op of Ops.list) {
+      if (op.state !== "failed" || op.quiet || reported.has(op.id)) continue;
+      reported.add(op.id);
+      addProblem({ text: `${op.title} failed: ${op.error ?? ""}`.trim(), op: op.id,
+        action: op.retry ? { label: op.retry.label ?? "Retry", onclick: op.retry.run }
+          : { label: "Details", onclick: () => { showView(op.example ?? App.view); op.onShow?.(); openDrawer(true, op); } } });
+    }
+  });
 }
 
 // Line diff (LCS) for small texts: [[" "|"+"|"-", line]].
@@ -306,6 +373,7 @@ const App = {
   async boot() {
     wireConfig();
     wireStatus();
+    wireProblems();
     renderExamples();
     showView(readPref("view") ?? "explorer");
     pollActivity();
