@@ -21,7 +21,8 @@ namespace Unity.Pipeline.Project.Tests.Editor
     // Tools/.env (only ORG_ID and PROJECT_ID are read there, never the token); these
     // environment variables override them and the rest (see PipelineCheckOptions):
     //   PIPELINE_CHECK_ORG_ID, PIPELINE_CHECK_PROJECT_ID, PIPELINE_CHECK_REPO, PIPELINE_CHECK_BRANCH,
-    //   PIPELINE_CHECK_ASSET, PIPELINE_CHECK_WORKBENCH (reuse one: skips create and settle), PIPELINE_CHECK_KEEP=1.
+    //   PIPELINE_CHECK_ASSET, PIPELINE_CHECK_WORKBENCH (reuse one: skips create and settle), PIPELINE_CHECK_KEEP=1,
+    //   PIPELINE_CHECK_USE_CACHE=1 (take the archive from Library/PipelineArchives when the inputs match; off by default).
     // Tools > Pipeline > End-to-End Check runs the same thing from a window.
     [Explicit("Creates a cloud workbench and takes 10–40 minutes: run it on its own.")]
     [Category("PipelineEndToEnd")]

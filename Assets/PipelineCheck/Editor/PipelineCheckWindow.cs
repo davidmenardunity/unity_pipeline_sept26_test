@@ -67,6 +67,8 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
                         new GUIContent("Reuse workbench", "A workbench id: skips creating and waiting for a new one"), options.ExistingWorkbenchId);
                     options.KeepWorkbench = EditorGUILayout.Toggle(
                         new GUIContent("Keep workbench", "Don't delete the workbench this run creates, even when everything passes"), options.KeepWorkbench);
+                    options.UseLocalCache = EditorGUILayout.Toggle(
+                        new GUIContent("Use local archive cache", "Take the archive from Library/PipelineArchives when one was built for the same commit and Editor, instead of asking Pipeline"), options.UseLocalCache);
                     using (new EditorGUILayout.HorizontalScope())
                     {
                         GUILayout.FlexibleSpace();

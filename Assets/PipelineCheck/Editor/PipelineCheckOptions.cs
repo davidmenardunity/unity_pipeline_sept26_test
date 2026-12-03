@@ -29,6 +29,12 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
         /// <summary>Keep a workbench the check created, even when everything passed.</summary>
         public bool KeepWorkbench;
 
+        /// <summary>
+        /// Take the archive from the local archive cache when one was built for the same inputs, instead of asking
+        /// Pipeline. Off by default: the check is there to test Pipeline. Archives it gets are always kept.
+        /// </summary>
+        public bool UseLocalCache;
+
         public int SettleTimeoutMinutes = 45;
         public int ArchiveTimeoutMinutes = 30;
 
@@ -58,6 +64,8 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
             };
             var keep = Environment.GetEnvironmentVariable("PIPELINE_CHECK_KEEP");
             o.KeepWorkbench = string.IsNullOrEmpty(keep) ? EditorPrefs.GetBool(PrefsPrefix + "KeepWorkbench", false) : keep != "0";
+            var cache = Environment.GetEnvironmentVariable("PIPELINE_CHECK_USE_CACHE");
+            o.UseLocalCache = string.IsNullOrEmpty(cache) ? EditorPrefs.GetBool(PrefsPrefix + "UseLocalCache", false) : cache != "0";
             return o;
         }
 
@@ -71,12 +79,13 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
             EditorPrefs.SetString(PrefsPrefix + "AssetPath", AssetPath ?? "");
             EditorPrefs.SetString(PrefsPrefix + "ExistingWorkbenchId", ExistingWorkbenchId ?? "");
             EditorPrefs.SetBool(PrefsPrefix + "KeepWorkbench", KeepWorkbench);
+            EditorPrefs.SetBool(PrefsPrefix + "UseLocalCache", UseLocalCache);
         }
 
         /// <summary>Forget what the window saved, so the defaults apply again.</summary>
         public static void ClearSaved()
         {
-            foreach (var key in new[] { "OrganizationId", "ProjectId", "RepositoryUrl", "Branch", "AssetPath", "ExistingWorkbenchId", "KeepWorkbench" })
+            foreach (var key in new[] { "OrganizationId", "ProjectId", "RepositoryUrl", "Branch", "AssetPath", "ExistingWorkbenchId", "KeepWorkbench", "UseLocalCache" })
                 EditorPrefs.DeleteKey(PrefsPrefix + key);
         }
 

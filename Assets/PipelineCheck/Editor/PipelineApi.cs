@@ -80,6 +80,28 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
             return JsonUtility.FromJson<RevisionListDto>(a.Text);
         }
 
+        /// <summary>GET …/pending-changes: what a publish would send (up to <paramref name="limit"/>); null while starting (202).</summary>
+        public async Task<PendingChangeDto[]> ListPendingChangesAsync(string workbenchId, int limit, CancellationToken ct)
+        {
+            var a = await SendAsync(HttpMethod.Get, $"{WorkbenchUrl(workbenchId)}/pending-changes?limit={limit}", null, ct);
+            if (a.Status == 202) return null;
+            a.ThrowIfFailed("GET …/pending-changes");
+            return JsonUtility.FromJson<PendingChangeListDto>(a.Text)?.changes ?? Array.Empty<PendingChangeDto>();
+        }
+
+        /// <summary>GET …/files/{path} at the head: the answer as it came (a 202 is waited out, up to a minute).</summary>
+        public async Task<ApiAnswer> GetFileAsync(string workbenchId, string path, CancellationToken ct)
+        {
+            var url = $"{WorkbenchUrl(workbenchId)}/files/{Uri.EscapeDataString(path.Trim('/'))}";
+            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(1);
+            while (true)
+            {
+                var a = await SendAsync(HttpMethod.Get, url, null, ct, accept: "*/*");
+                if (a.Status != 202 || a.Body.Length > 0 || DateTime.UtcNow > deadline) return a;
+                await Task.Delay(a.Wait(2), ct);
+            }
+        }
+
         /// <summary>One GET …/assets/{guid}/content-archive, as answered: 200 with the bytes, 202 while it's being made, or an error.</summary>
         public Task<ApiAnswer> RequestContentArchiveAsync(string workbenchId, string guid, CancellationToken ct) =>
             SendAsync(HttpMethod.Get, $"{WorkbenchUrl(workbenchId)}/assets/{Uri.EscapeDataString(guid)}/content-archive", null, ct, accept: "*/*");
@@ -223,7 +245,22 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
         public string state;
         public string editorVersion;
         public string upstreamRevision;
+        public string upstreamRepository;
+        public string projectDirectory;
         public ProcessingDto processing;
+    }
+
+    [Serializable]
+    public class PendingChangeListDto
+    {
+        public PendingChangeDto[] changes;
+    }
+
+    [Serializable]
+    public class PendingChangeDto
+    {
+        public string path;
+        public string kind;
     }
 
     [Serializable]

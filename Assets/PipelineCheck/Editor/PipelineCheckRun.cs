@@ -190,6 +190,16 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
             var failures = 0;
             var polls = 0;
             var nextNote = TimeSpan.FromMinutes(1);
+            // What the archive is built from, for the local archive cache shared with the Explorer.
+            LocalArchiveStore.Inputs inputs = null;
+            string whyNot;
+            try { (inputs, whyNot) = await LocalArchiveStore.InputsAsync(api, WorkbenchId, ct); }
+            catch (Exception e) when (!(e is OperationCanceledException)) { whyNot = e.Message; }
+            if (Options.UseLocalCache && inputs != null && LocalArchiveStore.Read(inputs, guid) is byte[] cached)
+            {
+                SaveArchive(guid, cached);
+                return $"{cached.Length:N0} bytes from the local archive cache ({inputs.Describe()}); Pipeline wasn't asked";
+            }
             Write($"Requesting the content archive of {Path.GetFileName(Options.AssetPath)}…");
             while (true)
             {
@@ -209,10 +219,13 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
                 if (a.Status == 200)
                 {
                     if (a.Body.Length == 0) throw new PipelineCheckException("200 with an empty archive");
-                    var folder = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Temp", "PipelineCheck");
-                    Directory.CreateDirectory(folder);
-                    ArchivePath = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(Options.AssetPath)}_{guid.Substring(0, 8)}.ca");
-                    File.WriteAllBytes(ArchivePath, a.Body);
+                    SaveArchive(guid, a.Body);
+                    if (inputs != null)
+                    {
+                        LocalArchiveStore.Write(inputs, guid, a.Body, WorkbenchId);
+                        Write($"Kept in the local archive cache for {inputs.Describe()}.");
+                    }
+                    else Write($"Not kept in the local archive cache: {whyNot}.");
                     return $"{a.Body.Length:N0} bytes after {polls} request{(polls == 1 ? "" : "s")}";
                 }
                 if (a.Status == 202)
@@ -239,6 +252,14 @@ namespace Unity.Pipeline.Project.PipelineCheck.Editor
                 // Anything else is the answer: a 409 like editor_start_failed_repeatedly, a 404, a 422…
                 throw new PipelineCheckException($"GET …/content-archive answered {a.Describe()}");
             }
+        }
+
+        void SaveArchive(string guid, byte[] bytes)
+        {
+            var folder = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Temp", "PipelineCheck");
+            Directory.CreateDirectory(folder);
+            ArchivePath = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(Options.AssetPath)}_{guid.Substring(0, 8)}.ca");
+            File.WriteAllBytes(ArchivePath, bytes);
         }
 
         Task<string> LoadAsync()

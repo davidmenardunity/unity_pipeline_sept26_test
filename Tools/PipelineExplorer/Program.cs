@@ -484,6 +484,9 @@ app.MapAnimations(api);
 // environment it manages, with com.unity.pipeline's scene preview importer; the first request for an asset
 // can take minutes, and the client waits out its 202s. The bytes are kept here for the player's download.
 var archives = new ArchiveCache();
+// Archives on disk, reused across workbenches made from the same commit (see ArchiveStore).
+var archiveStore = ArchiveStore.ForProject(app.Environment.ContentRootPath, app.Logger);
+app.Logger.LogInformation("Content archives are kept in {Root}.", archiveStore.Root);
 rev.MapPost("/player-archive", async (Pipelines p, string wb, string rev, PlayerArchiveRequest body, CancellationToken ct) =>
 {
     var platform = string.IsNullOrWhiteSpace(body.Platform) ? "WebGL" : body.Platform.Trim();
@@ -492,9 +495,7 @@ rev.MapPost("/player-archive", async (Pipelines p, string wb, string rev, Player
     var steps = new List<string> { "content archive for WebGL, in the environment the API manages" };
     if (!string.IsNullOrWhiteSpace(body.Importer) && body.Importer.Trim() != WebGlPlayer.ContentImporter)
         steps.Add($"(1.0 picks the importer itself: {body.Importer.Trim()} isn't selectable)");
-    var watch = Stopwatch.StartNew();
-    var bytes = await p.Default.GetContentArchiveAsync(wb, body.Guid, null, ct);
-    steps.Add($"GET …/assets/{body.Guid}/content-archive: {bytes.Length:N0} bytes in {watch.Elapsed.TotalSeconds:0.0} s");
+    var bytes = await archiveStore.GetAsync(p.Default, wb, body.Guid, steps, ct);
     var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
     archives.Put(hash, bytes);
     // contentHash covers everything in the archive, so two archives can be compared.
@@ -511,7 +512,7 @@ api.MapGet("/archives/{hash}", (string hash) =>
 
 // The same, straight from the API: for a player or a tool that only knows the asset.
 api.MapGet("/workbenches/{wb}/assets/{guid}/content-archive", async (Pipelines p, string wb, string guid, CancellationToken ct) =>
-    Results.File(await p.Default.GetContentArchiveAsync(wb, guid, null, ct), "application/octet-stream", $"{guid}.ca"));
+    Results.File(await archiveStore.GetAsync(p.Default, wb, guid, [], ct), "application/octet-stream", $"{guid}.ca"));
 
 envRev.MapPost("/imports", async (Pipelines p, string wb, string env, string rev, ImportRequest body, CancellationToken ct) =>
 {

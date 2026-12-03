@@ -935,8 +935,9 @@ public sealed class PipelineClient : IDisposable
     }
 
     /// <summary>The changes a publish would send (path, kind).</summary>
-    public Task<JsonObject> ListPendingChangesAsync(string workbenchId, CancellationToken ct = default) =>
-        ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{Wb(workbenchId)}/pending-changes?limit=500", ct: ct);
+    public Task<JsonObject> ListPendingChangesAsync(string workbenchId, CancellationToken ct = default, int limit = 500,
+        TimeSpan? budget = null) =>
+        ReadJsonAsync<JsonObject>(HttpMethod.Get, $"{Wb(workbenchId)}/pending-changes?limit={limit}", ct: ct, budget: budget);
 
     /// <summary>
     /// Take in what the upstream branch gained (POST …/pulls). <paramref name="onConflict"/> settles files
