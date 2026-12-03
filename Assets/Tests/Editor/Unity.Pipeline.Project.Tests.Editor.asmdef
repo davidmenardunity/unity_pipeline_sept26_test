@@ -9,7 +9,8 @@
         "Unity.Pipeline.Samples.ScenePreview.Importer",
         "Unity.Pipeline.SceneViewer.Editor",
         "Unity.RenderPipelines.Universal.Runtime",
-        "Unity.RenderPipelines.Core.Runtime"
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.Pipeline.Project.PipelineCheck.Editor"
     ],
     "includePlatforms": [
         "Editor"

@@ -67,6 +67,38 @@ only answers `202` for the asset you asked for, so it looks like one small prefa
   `ready`), a way to start it ahead of time (for example when the workbench is created), and a mention in
   the first preview's answer that it's waiting on the environment.
 
+## The workbench's editor fails to start, and the client only hears about it once
+
+On a new workbench, previews never arrive. Every `GET …/assets/{guid}/content-archive` answers `202`, except
+once, when it answered `409` with this cause:
+
+```json
+{
+  "code": "editor_start_failed_repeatedly",
+  "detail": "The editor of this workbench failed to start 24 times in a row, with no successful start in between. The next request starts another.",
+  "disposition": "terminal",
+  "status": 422,
+  "title": "artifact resolution failed"
+}
+```
+
+- Seen on `f8bf4cc6-5e94-4424-a173-1a950a6fee4d` (2026-12-03, at `b0f4d7d`), for Barrel_1F.prefab. The
+  requestId is `304d309d-2ac7-4e52-a2db-1f9f52ed53d5`. Barrel_1G.prefab on the same workbench answered
+  only `202`, more than 80 times.
+- The same prefabs built fine the day before, on a workbench at `fc50cea`. The Unity project is the
+  same in both commits, so the project is unlikely to be the cause. The workbench before this one
+  (`6533d292-053b-4bf6-a42c-fa5a25aa5abf`, also at `b0f4d7d`) never finished its previews either.
+- The answer says nothing about why the editor fails to start: no log excerpt, no failure category. Other
+  failures, like `infra_failed`, include one.
+- The failure is reported once and then hidden. The `409` says `disposition: terminal` and
+  `retryable: false`. But the next request starts another editor and goes back to `202`, so a client that
+  keeps polling never hears about it again. The poll before it didn't say anything was failing either.
+- The outer `409 conflict` doesn't fit: the workbench isn't in a conflicting state, its editor is broken.
+  The `409` isn't in the spec for this endpoint either.
+- It would help to report the failure on every answer while the editor is failing. The workbench itself
+  could also show it (for example `editorState: failing`, with the count and the last error). And the answer
+  should include the reason it failed to start.
+
 ## Other roadblocks on the same day
 
 - **Workbenches that never finish their first start can't be deleted.** They stay listed as
