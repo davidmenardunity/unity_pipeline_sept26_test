@@ -36,15 +36,16 @@ and shows it in its **Co-authoring** tab.
 
 ## Commands
 
-The commands are the pipeline package's own. Their names, descriptions, parameters and schemas come from the
-Editor's `GET /api/commands` and are stored in [catalog.json](catalog.json). Lines are read the way `unity command`
-reads them:
+The commands are the pipeline package's own (com.unity.pipeline 1.1). Their names, descriptions, parameters and
+schemas come from the Editor (`unity command --detail full --format json`) and are stored in
+[catalog.json](catalog.json). Lines are read the way `unity command` reads them: a group and a name, then the
+options (dashed names such as `--world-position-stays`, or with underscores):
 
 ```
-create_gameobject --name Crate --primitive Cube
-set_transform --target /Crate --position [0,0.5,3] --rotation [0,45,0]
-instantiate_prefab --prefab "Assets/Toon Gas Station/Prefabs/Barrel_1F.prefab"
-batch --operations [{"id":"a","command":"create_gameobject","params":{"name":"A"}},{"command":"set_parent","params":{"target":"$a.globalId","parent":"/Crate"}}]
+gameobject create --name Crate --primitive Cube
+gameobject set_transform --target /Crate --position [0,0.5,3] --rotation [0,45,0]
+prefab instantiate --prefab "Assets/Toon Gas Station/Prefabs/Barrel_1F.prefab"
+job batch --operations [{"id":"a","command":"gameobject create","params":{"name":"A"}},{"command":"gameobject set_parent","params":{"target":"$a.globalId","parent":"/Crate"}}]
 ```
 
 The package's commands run inside the Unity Editor. Here, [Builtins.cs](Commands/Builtins.cs) carries each one out
@@ -53,11 +54,17 @@ on the data model instead, with the same name, the same parameters, and results 
 
 | Group | Commands |
 | --- | --- |
-| Scenes | `open_scene`, `list_open_scenes`, `get_scene_hierarchy`, `find_gameobjects` |
-| Objects | `create_gameobject`, `create_gameobjects`, `instantiate_prefab`, `delete_gameobject` |
-| Changing objects | `set_transform`, `set_parent`, `set_active`, `set_tag`, `set_layer`, `rename_gameobject` |
-| Components | `add_component` (built-ins, or a script by class name), `remove_component`, `get_component_properties`, `set_component_properties`, `get_serialized_fields`, `set_serialized_field` |
-| Batches | `batch` |
+| Scenes | `scene open`, `scene list_open`, `scene get_hierarchy`, `gameobject find` |
+| Objects | `gameobject create`, `gameobject create_many`, `prefab instantiate`, `gameobject delete` |
+| Changing objects | `gameobject set_transform`, `gameobject set_parent`, `gameobject set_active`, `gameobject set_tag`, `gameobject set_layer`, `gameobject rename` |
+| Components | `component add` (built-ins, or a script by class name), `component remove`, `component get_properties`, `component set_properties`, `component get_fields`, `component set_field` |
+| Batches | `job batch` |
+
+The names from before com.unity.pipeline 1.0 (`create_gameobject`, `set_transform`, `instantiate_prefab`, `batch`, …)
+still work: each command lists its old name in `aliases`, and results always name the command the package's way.
+
+When the package changes, capture catalog.json again from the running Editor. `dotnet test Tools/CoAuthoring.Tests`
+checks it against the installed package and the open Editor (names, parameters, types).
 
 **Handles** are the package's ObjectRef forms: a `globalId`, an asset path, a `guid` (with or without a `fileId`), or
 a hierarchy path such as `/Root/Child`. This service also accepts `{"fileId": …}`. An `instanceId` only means
@@ -69,9 +76,15 @@ an instance, or setting its component properties, is refused with `unsupported`.
 ## Custom commands
 
 Custom commands are declared the way the pipeline package declares commands: a static method marked
-`[CliCommand(name, description)]`, with `[CliArg(name, description)]` on its parameters. The service finds them by
-the attribute's name, so either the package's attribute or Unity.DataModel's `Unity.DataModel.Commands.CliCommand`
-works.
+`[CliCommand(…)]`, with `[CliArg(name, description)]` on its parameters. The service finds them by the attribute's
+name, so either the package's attribute or Unity.DataModel's `Unity.DataModel.Commands.CliCommand` works, and names
+them the way the package does:
+
+- `[CliCommand("level", "scatter", "…")]` is typed `level scatter`.
+- `[CliCommand("level.tools.scatter", "…")]` is typed `level.tools scatter`.
+- `[CliCommand("scatter_prefab", "…")]` (no dot: the global group) is typed `scatter_prefab`.
+- `[CliCommand("…")]` (a description only) takes the group from the class (`My.Tools.Level` is `my.tools.level`) and
+  the name from the method (`ScatterProps` is `scatter_props`).
 
 A co-authoring command runs on the data model rather than in the Editor, so it also takes an `ICommandContext`
 parameter. That parameter gives the command the scene, other files, and asset GUIDs and prefabs.
@@ -134,9 +147,9 @@ Every route is under `/api/coauthor/v1/workbenches/{wb}`. Send `X-Actor` (a name
 dotnet test Tools/CoAuthoring.Tests
 ```
 
-The tests run against a small fake project, served as a workbench from a folder. They cover:
+Most tests run against a small fake project, served as a workbench from a folder. They cover:
 
-- commands, references between commands, transactions and `batch`
+- commands, references between commands, transactions and `job batch`
 - failed commands, and resending them
 - conflicts, and retried requests with the same idempotency key
 - 16 actors sending commands at once
@@ -144,3 +157,23 @@ The tests run against a small fake project, served as a workbench from a folder.
 - events and presence
 - custom commands
 - the demo crowd
+
+Others check that co-authoring still fits the project and the package:
+
+- **The package** (PackageContractTests): catalog.json matches the installed com.unity.pipeline, every command and
+  parameter is the running Editor's (skipped when no Editor answers), the lines you'd type for the package run here,
+  everything that sends commands (the page, the demo crowd, Claude, the MCP server, this README) sends ones the
+  service takes, and custom commands are named the way the package names them.
+- **The data model** (ProjectDataModelTests): every scene of the project has all its objects in the hierarchy, prefab
+  instances point at assets that exist, new objects are written the way this project's Editor writes them, the
+  co-authoring scene reads as a level, and the Unity.DataModel.dll custom commands compile against is the current one.
+- **The real project** (RealSessionTests): a session on Assets/CoAuthoring/CoAuthoring.unity places the project's
+  prefabs, runs its custom commands and the demo crowd, and saves (in memory: nothing is written to the project).
+- **The running Explorer** (ExplorerLiveTests, skipped when it isn't running): it lists the commands, reads the
+  draft, scene and hierarchy, streams events and presence, and serves the co-authoring player. It only reads, apart
+  from a test participant's presence, which it removes.
+
+The player has its own tests in the Unity project (`Assets/Tests/Editor/CoAuthoringPlayerTests.cs`, run with
+`unity command test run --filter CoAuthoringPlayerTests`): the scene has the object the page sends messages to,
+every message the page sends has a receiver, and Builds/CoAuthoring_WebGL is built with this Editor and newer than
+its code.

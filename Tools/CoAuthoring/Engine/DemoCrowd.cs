@@ -68,7 +68,7 @@ public sealed class DemoCrowd
         var nextCommand = DateTime.UtcNow.AddSeconds(1 + rng.NextDouble() * 2);
         try
         {
-            await Send($"open_scene --path \"{scene}\"");
+            await Send($"scene open --path \"{scene}\"");
             while (!ct.IsCancellationRequested)
             {
                 // Look around: circle the scene, looking at its centre.
@@ -103,35 +103,35 @@ public sealed class DemoCrowd
                     var prefab = prefabs[rng.Next(prefabs.Count)];
                     var placed = $"/{name} {Path.GetFileNameWithoutExtension(prefab)} {++made}";
                     mine.Add(placed);
-                    return $"instantiate_prefab --prefab \"{prefab}\" --name \"{placed[1..]}\" ; set_transform --target \"{placed}\" --position {Pos()} --rotation [0,{rng.Next(0, 360)},0]";
+                    return $"prefab instantiate --prefab \"{prefab}\" --name \"{placed[1..]}\" ; gameobject set_transform --target \"{placed}\" --position {Pos()} --rotation [0,{rng.Next(0, 360)},0]";
                 }
                 var shape = Shapes[rng.Next(Shapes.Length)];
                 var path = $"/{name} {shape} {++made}";
                 mine.Add(path);
-                return $"create_gameobject --name \"{path[1..]}\" --primitive {shape} ; set_transform --target \"{path}\" --position {Pos(0.5)}";
+                return $"gameobject create --name \"{path[1..]}\" --primitive {shape} ; gameobject set_transform --target \"{path}\" --position {Pos(0.5)}";
             }
             var target = mine[rng.Next(mine.Count)];
-            if (pick < 0.55) return $"set_transform --target \"{target}\" --position {Pos()}";
-            if (pick < 0.7) return $"set_transform --target \"{target}\" --rotation [0,{rng.Next(0, 360)},0]";
-            if (pick < 0.82) { var s = F(R(0.7, 1.6)); return $"set_transform --target \"{target}\" --scale [{s},{s},{s}]"; }
+            if (pick < 0.55) return $"gameobject set_transform --target \"{target}\" --position {Pos()}";
+            if (pick < 0.7) return $"gameobject set_transform --target \"{target}\" --rotation [0,{rng.Next(0, 360)},0]";
+            if (pick < 0.82) { var s = F(R(0.7, 1.6)); return $"gameobject set_transform --target \"{target}\" --scale [{s},{s},{s}]"; }
             if (pick < 0.9 && mine.Count > 1 && prefabs.Count == 0)
             {
                 // Stack one of their things on another.
                 var parent = mine.First(m => m != target);
-                if (target.StartsWith(parent + "/")) return $"set_transform --target \"{target}\" --position [0,1.2,0]";
+                if (target.StartsWith(parent + "/")) return $"gameobject set_transform --target \"{target}\" --position [0,1.2,0]";
                 var moved = parent + "/" + target.Split('/').Last();
                 mine[mine.IndexOf(target)] = moved;
                 for (var k = 0; k < mine.Count; k++)
                     if (mine[k].StartsWith(target + "/")) mine[k] = moved + mine[k][target.Length..];
-                return $"set_parent --target \"{target}\" --parent \"{parent}\" --world_position_stays false ; set_transform --target \"{moved}\" --position [0,1.2,0]";
+                return $"gameobject set_parent --target \"{target}\" --parent \"{parent}\" --world-position-stays false ; gameobject set_transform --target \"{moved}\" --position [0,1.2,0]";
             }
             if (mine.Count > 6)
             {
                 var gone = mine[0];
                 mine.RemoveAll(m => m == gone || m.StartsWith(gone + "/"));
-                return $"delete_gameobject --target \"{gone}\"";
+                return $"gameobject delete --target \"{gone}\"";
             }
-            return $"set_active --target \"{target}\" --active true";
+            return $"gameobject set_active --target \"{target}\" --active true";
         }
 
         async Task Send(string line)

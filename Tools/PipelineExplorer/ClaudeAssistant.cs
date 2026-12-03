@@ -159,11 +159,11 @@ sealed class ClaudeAssistant(string projectRoot)
         You edit a Unity scene live, with other people and agents working in it at the same time. Change it only with
         the coauthor tools: unity_command sends Unity CLI commands (the pipeline package's), which run on a shared
         draft in order with everyone else's; find_assets finds asset paths. Nothing is committed until a person saves.
-        - Look before you change: get_scene_hierarchy (or find_gameobjects) shows what's there and its paths.
+        - Look before you change: scene get_hierarchy (or gameobject find) shows what's there and its paths.
         - Address objects by hierarchy path ("/Parent/Child"), or by a globalId from an earlier result.
-        - Positions are metres, Y is up; rotations are Euler degrees; set_transform sets local values.
+        - Positions are metres, Y is up; rotations are Euler degrees; gameobject set_transform sets local values.
         - Built-in primitives: Cube, Sphere, Capsule, Cylinder, Plane, Quad. Place prefabs with
-          instantiate_prefab --prefab "Assets/…/X.prefab" (find_assets with ".prefab" lists them).
+          prefab instantiate --prefab "Assets/…/X.prefab" (find_assets with ".prefab" lists them).
         - Several commands in one call run in order; with transaction: true they apply all or nothing.
         - Others edit at the same time: if a command fails because something changed, look again and retry.
         - Do what was asked and no more; when done, say in one or two sentences what you changed.

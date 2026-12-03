@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // MCP server (stdio) for agents such as Claude Code: join a co-authoring session of the Pipeline Explorer as one
-// more participant. Agents send the same Unity CLI commands they would run locally ("create_gameobject --name Crate
+// more participant. Agents send the same Unity CLI commands they would run locally ("gameobject create --name Crate
 // --primitive Cube"); they go through the session's queue, in order with everyone else's, so people watching the
 // Co-authoring tab see them land.
 //
@@ -32,8 +32,8 @@ async function api(method, path, body) {
 /** Tool name → [description, input schema, handler]. */
 const tools = {
   unity_command: [
-    "Runs Unity CLI commands (the pipeline package's: create_gameobject, set_transform, instantiate_prefab, add_component, " +
-      "set_component_properties, get_scene_hierarchy, …) on the shared scene, as `unity command` would. Each item is a command " +
+    "Runs Unity CLI commands (the pipeline package's: gameobject create, gameobject set_transform, prefab instantiate, component add, " +
+      "component set_properties, scene get_hierarchy, …) on the shared scene, as `unity command` would. Each item is a command " +
       "line or {command, params}. \"$<index>.<path>\" uses an earlier result (e.g. \"$0.globalId\"). With transaction: true they " +
       "apply all or nothing. Others edit at the same time: a failed command changed nothing; look again and resend.",
     {
@@ -46,8 +46,8 @@ const tools = {
     },
     async ({ commands, transaction }) => {
       const r = await api("POST", "/commands", { commands, transaction: !!transaction, scene });
-      // open_scene changes the scene later commands edit.
-      commands.forEach((c, i) => { if (r.results[i]?.status === "ok" && r.results[i].command === "open_scene") scene = r.results[i].result.path; });
+      // scene open changes the scene later commands edit.
+      commands.forEach((c, i) => { if (r.results[i]?.status === "ok" && r.results[i].command === "scene open") scene = r.results[i].result.path; });
       return r;
     },
   ],
@@ -57,7 +57,7 @@ const tools = {
     async () => api("GET", "/commands?detail=full"),
   ],
   find_assets: [
-    "Lists the project's asset paths containing query (e.g. \"Barrel\", \".prefab\", \"Toon Gas Station/Prefabs\"), to use with instantiate_prefab.",
+    "Lists the project's asset paths containing query (e.g. \"Barrel\", \".prefab\", \"Toon Gas Station/Prefabs\"), to use with prefab instantiate.",
     { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
     async ({ query }) => api("GET", `/assets?q=${encodeURIComponent(query ?? "")}`),
   ],
@@ -82,7 +82,7 @@ async function handle(msg) {
           protocolVersion: params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: "coauthor", version: "0.1.0" },
-          instructions: `Edits a Unity scene people are watching live${scene ? ` (${scene})` : ""}, with Unity CLI commands. Start with get_scene_hierarchy; open another scene with open_scene --path.`,
+          instructions: `Edits a Unity scene people are watching live${scene ? ` (${scene})` : ""}, with Unity CLI commands. Start with scene get_hierarchy; open another scene with scene open --path.`,
         } });
       case "ping":
         return send({ id, result: {} });

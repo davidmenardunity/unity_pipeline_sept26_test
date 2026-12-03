@@ -31,11 +31,11 @@ public sealed class CommandScope : ICommandContext
     public CancellationToken Cancellation => ct;
 
     public string ScenePath => scenePath ?? throw new CommandException(ErrorCodes.Invalid,
-        "No scene is open: send open_scene --path Assets/…/Scene.unity first (or pass the scene with the request).");
+        "No scene is open: send scene open --path Assets/…/Scene.unity first (or pass the scene with the request).");
 
     internal string? ScenePathOrNull => scenePath;
 
-    /// <summary>Change the scene this caller works in (open_scene).</summary>
+    /// <summary>Change the scene this caller works in (scene open).</summary>
     public void UseScene(string path) => scenePath = Session.NormalizePath(path);
 
     public UnityFile Scene => Open(ScenePath);

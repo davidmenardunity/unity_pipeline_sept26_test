@@ -5,6 +5,14 @@ namespace CoAuthoring.Commands;
 /// <summary>A parameter, as the pipeline package declares it (<c>[CliArg]</c>): its CLI name and .NET type name ("ObjectRef", "Single[]"…).</summary>
 public sealed record ParamDef(string Name, string Type, string Description, bool Required = false, JsonNode? Default = null)
 {
+    /// <summary>
+    /// The key a bound argument is stored under: the package names parameters with dashes (world-position-stays)
+    /// and the CLI takes underscores too, so handlers read them with underscores.
+    /// </summary>
+    public static string Key(string name) => name.Replace('-', '_');
+
+    public string Key() => Key(Name);
+
     /// <summary>How the parameter's text is read on a command line.</summary>
     public ParamKind Kind => Type switch
     {
@@ -37,13 +45,18 @@ public sealed class CommandDef
     public bool Writes { get; init; }
     public required Func<Engine.CommandScope, JsonObject, Task<JsonNode?>> Run { get; init; }
 
-    public ParamDef? Param(string name) => Params.FirstOrDefault(p => p.Name == name);
+    /// <summary>A parameter by name; "world-position-stays" and "world_position_stays" are the same one.</summary>
+    public ParamDef? Param(string name) => Params.FirstOrDefault(p => ParamDef.Key(p.Name) == ParamDef.Key(name));
+
+    /// <summary>The names this command was known by before (com.unity.pipeline 0.7: "create_gameobject"), still taken.</summary>
+    public IReadOnlyList<string> Aliases { get; init; } = [];
 
     public JsonObject Describe(bool full) => full
         ? new JsonObject
         {
             ["name"] = Name, ["description"] = Description, ["tags"] = new JsonArray(Tags.Select(t => (JsonNode)t).ToArray()),
             ["package"] = Package, ["custom"] = Custom, ["writes"] = Writes,
+            ["aliases"] = new JsonArray(Aliases.Select(n => (JsonNode)n).ToArray()),
             ["parameters"] = new JsonArray(Params.Select(p => (JsonNode)new JsonObject
             {
                 ["name"] = p.Name, ["description"] = p.Description, ["type"] = p.Type, ["required"] = p.Required, ["defaultValue"] = p.Default?.DeepClone(),

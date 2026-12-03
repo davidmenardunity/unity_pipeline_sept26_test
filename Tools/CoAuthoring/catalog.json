@@ -1,13 +1,15 @@
 {
- "source": "com.unity.pipeline 0.7.0-exp.1, GET /api/commands (detail=full) from the Unity 6000.7.0b4 Editor, 2026-10-30",
+ "source": "com.unity.pipeline 1.1.0, unity command --detail full from the Unity 7000.0.0a22 Editor, 2026-12-03",
  "commands": [
   {
-   "name": "create_gameobject",
+   "name": "gameobject create",
+   "formerly": "create_gameobject",
    "description": "Create an empty GameObject or a built-in primitive (cube/sphere/capsule/cylinder/plane/quad) in the active scene.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "name",
@@ -34,7 +36,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "create_gameobject",
+    "title": "gameobject create",
     "description": "Create an empty GameObject or a built-in primitive (cube/sphere/capsule/cylinder/plane/quad) in the active scene.",
     "properties": {
      "name": {
@@ -54,17 +56,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.CreateGameObject"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.Create"
     }
    }
   },
   {
-   "name": "create_gameobjects",
+   "name": "gameobject create_many",
+   "formerly": "create_gameobjects",
    "description": "Batch-create N empty GameObjects or primitives in one call. Optional positions/rotations/scales are arrays of [x,y,z] (length must equal count). Returns the created identities.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "name",
@@ -119,7 +123,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "create_gameobjects",
+    "title": "gameobject create_many",
     "description": "Batch-create N empty GameObjects or primitives in one call. Optional positions/rotations/scales are arrays of [x,y,z] (length must equal count). Returns the created identities.",
     "properties": {
      "name": {
@@ -174,17 +178,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.CreateGameObjects"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.CreateMany"
     }
    }
   },
   {
-   "name": "find_gameobjects",
+   "name": "gameobject find",
+   "formerly": "find_gameobjects",
    "description": "Find GameObjects in loaded scenes by name, tag, component type, and/or hierarchy path (filters are combined). Returns structured identities.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": true,
    "parameters": [
     {
      "name": "name",
@@ -208,14 +214,14 @@
      "defaultValue": null
     },
     {
-     "name": "hierarchy_path",
+     "name": "hierarchy-path",
      "description": "Exact hierarchy path to match (e.g. '/Root/Child').",
      "type": "String",
      "required": false,
      "defaultValue": null
     },
     {
-     "name": "include_inactive",
+     "name": "include-inactive",
      "description": "Include inactive GameObjects. Default true.",
      "type": "Boolean",
      "required": false,
@@ -225,7 +231,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "find_gameobjects",
+    "title": "gameobject find",
     "description": "Find GameObjects in loaded scenes by name, tag, component type, and/or hierarchy path (filters are combined). Returns structured identities.",
     "properties": {
      "name": {
@@ -240,11 +246,11 @@
       "type": "string",
       "description": "Component type name to match (e.g. 'Rigidbody', 'UnityEngine.Camera')."
      },
-     "hierarchy_path": {
+     "hierarchy-path": {
       "type": "string",
       "description": "Exact hierarchy path to match (e.g. '/Root/Child')."
      },
-     "include_inactive": {
+     "include-inactive": {
       "type": "boolean",
       "description": "Include inactive GameObjects. Default true.",
       "default": true
@@ -254,17 +260,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.FindGameObjects"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.Find"
     }
    }
   },
   {
-   "name": "set_transform",
+   "name": "gameobject set_transform",
+   "formerly": "set_transform",
    "description": "Set a GameObject's local position/rotation(euler)/scale. Omitted channels are left unchanged.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -298,7 +306,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_transform",
+    "title": "gameobject set_transform",
     "description": "Set a GameObject's local position/rotation(euler)/scale. Omitted channels are left unchanged.",
     "properties": {
      "target": {
@@ -338,12 +346,14 @@
    }
   },
   {
-   "name": "set_parent",
+   "name": "gameobject set_parent",
+   "formerly": "set_parent",
    "description": "Reparent a GameObject under a new parent, or detach it to scene root when no parent is given.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -360,7 +370,7 @@
      "defaultValue": null
     },
     {
-     "name": "world_position_stays",
+     "name": "world-position-stays",
      "description": "Keep the object's world position when reparenting. Default true.",
      "type": "Boolean",
      "required": false,
@@ -370,7 +380,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_parent",
+    "title": "gameobject set_parent",
     "description": "Reparent a GameObject under a new parent, or detach it to scene root when no parent is given.",
     "properties": {
      "target": {
@@ -381,7 +391,7 @@
       "type": "string",
       "description": "Handle of the new parent. Omit (or empty) to move the object to the scene root."
      },
-     "world_position_stays": {
+     "world-position-stays": {
       "type": "boolean",
       "description": "Keep the object's world position when reparenting. Default true.",
       "default": true
@@ -398,12 +408,14 @@
    }
   },
   {
-   "name": "set_active",
+   "name": "gameobject set_active",
+   "formerly": "set_active",
    "description": "Set a GameObject's active self-state (activeSelf).",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -423,7 +435,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_active",
+    "title": "gameobject set_active",
     "description": "Set a GameObject's active self-state (activeSelf).",
     "properties": {
      "target": {
@@ -447,12 +459,14 @@
    }
   },
   {
-   "name": "set_tag",
+   "name": "gameobject set_tag",
+   "formerly": "set_tag",
    "description": "Set a GameObject's tag (the tag must already exist in the project).",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -472,7 +486,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_tag",
+    "title": "gameobject set_tag",
     "description": "Set a GameObject's tag (the tag must already exist in the project).",
     "properties": {
      "target": {
@@ -496,12 +510,14 @@
    }
   },
   {
-   "name": "set_layer",
+   "name": "gameobject set_layer",
+   "formerly": "set_layer",
    "description": "Set a GameObject's layer by name or numeric index (0-31).",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -521,7 +537,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_layer",
+    "title": "gameobject set_layer",
     "description": "Set a GameObject's layer by name or numeric index (0-31).",
     "properties": {
      "target": {
@@ -545,12 +561,14 @@
    }
   },
   {
-   "name": "rename_gameobject",
+   "name": "gameobject rename",
+   "formerly": "rename_gameobject",
    "description": "Rename a GameObject.",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -570,7 +588,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "rename_gameobject",
+    "title": "gameobject rename",
     "description": "Rename a GameObject.",
     "properties": {
      "target": {
@@ -589,17 +607,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.RenameGameObject"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.Rename"
     }
    }
   },
   {
-   "name": "delete_gameobject",
+   "name": "gameobject delete",
+   "formerly": "delete_gameobject",
    "description": "Delete a GameObject from the scene (reversible via Undo).",
    "tags": [
     "gameobjects"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -612,7 +632,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "delete_gameobject",
+    "title": "gameobject delete",
     "description": "Delete a GameObject from the scene (reversible via Undo).",
     "properties": {
      "target": {
@@ -626,17 +646,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.DeleteGameObject"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.GameObjectCommands.Delete"
     }
    }
   },
   {
-   "name": "add_component",
+   "name": "component add",
+   "formerly": "add_component",
    "description": "Add a component (by type name) to a GameObject.",
    "tags": [
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -656,7 +678,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "add_component",
+    "title": "component add",
     "description": "Add a component (by type name) to a GameObject.",
     "properties": {
      "target": {
@@ -675,17 +697,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.AddComponent"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.Add"
     }
    }
   },
   {
-   "name": "remove_component",
+   "name": "component remove",
+   "formerly": "remove_component",
    "description": "Remove a component from a GameObject. Provide either a component handle (target) or a GameObject handle (target) plus a type name.",
    "tags": [
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -705,7 +729,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "remove_component",
+    "title": "component remove",
     "description": "Remove a component from a GameObject. Provide either a component handle (target) or a GameObject handle (target) plus a type name.",
     "properties": {
      "target": {
@@ -723,17 +747,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.RemoveComponent"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.Remove"
     }
    }
   },
   {
-   "name": "get_component_properties",
+   "name": "component get_properties",
+   "formerly": "get_component_properties",
    "description": "Get a component's serialized properties as a JSON map. Address the component by handle, or by GameObject handle + type.",
    "tags": [
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": true,
    "parameters": [
     {
      "name": "target",
@@ -753,7 +779,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "get_component_properties",
+    "title": "component get_properties",
     "description": "Get a component's serialized properties as a JSON map. Address the component by handle, or by GameObject handle + type.",
     "properties": {
      "target": {
@@ -771,17 +797,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.GetComponentProperties"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.GetProperties"
     }
    }
   },
   {
-   "name": "set_component_properties",
-   "description": "Set serialized properties on a component (one Undo step). 'properties' maps property name -> value; object references accept an ObjectRef handle.",
+   "name": "component set_properties",
+   "formerly": "set_component_properties",
+   "description": "Set serialized properties on a component (one Undo step). 'properties' maps property name -> value; object references accept an ObjectRef handle. A component on a prefab asset is saved to the prefab file; Ctrl+Z reverts the value in memory, not the saved file.",
    "tags": [
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -808,8 +836,8 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_component_properties",
-    "description": "Set serialized properties on a component (one Undo step). 'properties' maps property name -> value; object references accept an ObjectRef handle.",
+    "title": "component set_properties",
+    "description": "Set serialized properties on a component (one Undo step). 'properties' maps property name -> value; object references accept an ObjectRef handle. A component on a prefab asset is saved to the prefab file; Ctrl+Z reverts the value in memory, not the saved file.",
     "properties": {
      "target": {
       "type": "string",
@@ -831,17 +859,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.SetComponentProperties"
+     "methodName": "Unity.Pipeline.Editor.Commands.GameObjects.ComponentCommands.SetProperties"
     }
    }
   },
   {
-   "name": "get_scene_hierarchy",
+   "name": "scene get_hierarchy",
+   "formerly": "get_scene_hierarchy",
    "description": "Return the GameObject tree of an open scene (or the active scene). Each node carries instanceId + hierarchyPath usable by GameObject commands.",
    "tags": [
     "scenes"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": true,
    "parameters": [
     {
      "name": "path",
@@ -854,7 +884,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "get_scene_hierarchy",
+    "title": "scene get_hierarchy",
     "description": "Return the GameObject tree of an open scene (or the active scene). Each node carries instanceId + hierarchyPath usable by GameObject commands.",
     "properties": {
      "path": {
@@ -866,17 +896,19 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.GetSceneHierarchy"
+     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.GetHierarchy"
     }
    }
   },
   {
-   "name": "instantiate_prefab",
+   "name": "prefab instantiate",
+   "formerly": "instantiate_prefab",
    "description": "Instantiate a prefab asset into a loaded scene and return the created instance.",
    "tags": [
     "prefabs"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "prefab",
@@ -886,7 +918,7 @@
      "defaultValue": null
     },
     {
-     "name": "scene_path",
+     "name": "scene-path",
      "description": "Optional path of a loaded scene to instantiate into; defaults to the active scene.",
      "type": "String",
      "required": false,
@@ -903,14 +935,14 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "instantiate_prefab",
+    "title": "prefab instantiate",
     "description": "Instantiate a prefab asset into a loaded scene and return the created instance.",
     "properties": {
      "prefab": {
       "type": "string",
       "description": "Reference to the prefab asset to instantiate (path/guid/globalId)."
      },
-     "scene_path": {
+     "scene-path": {
       "type": "string",
       "description": "Optional path of a loaded scene to instantiate into; defaults to the active scene."
      },
@@ -925,18 +957,20 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Prefabs.PrefabCommands.InstantiatePrefab"
+     "methodName": "Unity.Pipeline.Editor.Commands.Prefabs.PrefabCommands.Instantiate"
     }
    }
   },
   {
-   "name": "set_serialized_field",
-   "description": "Set a serialized field on a component/asset. Supports primitives, enums, Vector/Color/Rect/Bounds, object references (value = an ObjectRef: asset by guid/fileId/path or scene object by instanceId/hierarchyPath), and array elements via 'name.Array.data[i]' (or 'name.Array.size' to resize).",
+   "name": "component set_field",
+   "formerly": "set_serialized_field",
+   "description": "Set a serialized field on a component/asset. Supports primitives, enums, Vector/Color/Rect/Bounds, object references (value = an ObjectRef: asset by guid/fileId/path or scene object by instanceId/hierarchyPath), [Serializable] structs/classes (value = an object of their fields), whole arrays/lists, and array elements via 'name.Array.data[i]' (or 'name.Array.size' to resize). An asset target is saved to its file; Ctrl+Z reverts the value in memory, not the saved file.",
    "tags": [
     "scripts",
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "target",
@@ -954,7 +988,7 @@
     },
     {
      "name": "value",
-     "description": "JSON value to assign. For object references pass an ObjectRef object (or null to clear). For enums pass the value name.",
+     "description": "JSON value to assign. Vectors, colors and rects as {\"x\":1,\"y\":2}, [1,2] or \"1,2\". A struct/class as an object of the fields to change. Enums by name ([Flags]: \"A|B\") or underlying value. For object references pass an ObjectRef object (or null to clear).",
      "type": "JToken",
      "required": true,
      "defaultValue": null
@@ -970,8 +1004,8 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "set_serialized_field",
-    "description": "Set a serialized field on a component/asset. Supports primitives, enums, Vector/Color/Rect/Bounds, object references (value = an ObjectRef: asset by guid/fileId/path or scene object by instanceId/hierarchyPath), and array elements via 'name.Array.data[i]' (or 'name.Array.size' to resize).",
+    "title": "component set_field",
+    "description": "Set a serialized field on a component/asset. Supports primitives, enums, Vector/Color/Rect/Bounds, object references (value = an ObjectRef: asset by guid/fileId/path or scene object by instanceId/hierarchyPath), [Serializable] structs/classes (value = an object of their fields), whole arrays/lists, and array elements via 'name.Array.data[i]' (or 'name.Array.size' to resize). An asset target is saved to its file; Ctrl+Z reverts the value in memory, not the saved file.",
     "properties": {
      "target": {
       "type": "string",
@@ -983,7 +1017,7 @@
      },
      "value": {
       "type": "string",
-      "description": "JSON value to assign. For object references pass an ObjectRef object (or null to clear). For enums pass the value name."
+      "description": "JSON value to assign. Vectors, colors and rects as {\"x\":1,\"y\":2}, [1,2] or \"1,2\". A struct/class as an object of the fields to change. Enums by name ([Flags]: \"A|B\") or underlying value. For object references pass an ObjectRef object (or null to clear)."
      },
      "component": {
       "type": "string",
@@ -998,18 +1032,20 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Scripts.SerializedFieldCommands.SetSerializedField"
+     "methodName": "Unity.Pipeline.Editor.Commands.Scripts.SerializedFieldCommands.SetField"
     }
    }
   },
   {
-   "name": "get_serialized_fields",
-   "description": "Read serialized fields of a component/asset. Returns each top-level field's name, type and value (object references are returned as re-usable handles). Pass 'field' to read a single SerializedProperty path. Pass format='value' to return just the value(s) \u2014 a token-efficient read for scalars.",
+   "name": "component get_fields",
+   "formerly": "get_serialized_fields",
+   "description": "Read serialized fields of a component/asset. Returns each top-level field's name, type and value (object references are returned as re-usable handles). Pass 'field' to read a single SerializedProperty path. Pass detail='value' to return just the value(s) — a token-efficient read for scalars.",
    "tags": [
     "scripts",
     "gameobjects/components"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": true,
    "parameters": [
     {
      "name": "target",
@@ -1033,8 +1069,8 @@
      "defaultValue": null
     },
     {
-     "name": "format",
-     "description": "Output shape. Omit (default) for a full descriptor per field {name,path,propertyType,isArray,arrayLength,value}; 'value' returns just the value(s): the raw value for a single 'field', or a {name: value} map for all fields.",
+     "name": "detail",
+     "description": "full (default) for a descriptor per field {name,path,propertyType,isArray,arrayLength,value}; value for just the value(s): the raw value for a single 'field', or a {name: value} map for all fields.",
      "type": "String",
      "required": false,
      "defaultValue": null
@@ -1043,8 +1079,8 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "get_serialized_fields",
-    "description": "Read serialized fields of a component/asset. Returns each top-level field's name, type and value (object references are returned as re-usable handles). Pass 'field' to read a single SerializedProperty path. Pass format='value' to return just the value(s) \u2014 a token-efficient read for scalars.",
+    "title": "component get_fields",
+    "description": "Read serialized fields of a component/asset. Returns each top-level field's name, type and value (object references are returned as re-usable handles). Pass 'field' to read a single SerializedProperty path. Pass detail='value' to return just the value(s) — a token-efficient read for scalars.",
     "properties": {
      "target": {
       "type": "string",
@@ -1058,9 +1094,9 @@
       "type": "string",
       "description": "Component type name on the target GameObject (e.g. 'Rigidbody'). Use when 'target' is a GameObject; omit when 'target' is already a component handle."
      },
-     "format": {
+     "detail": {
       "type": "string",
-      "description": "Output shape. Omit (default) for a full descriptor per field {name,path,propertyType,isArray,arrayLength,value}; 'value' returns just the value(s): the raw value for a single 'field', or a {name: value} map for all fields."
+      "description": "full (default) for a descriptor per field {name,path,propertyType,isArray,arrayLength,value}; value for just the value(s): the raw value for a single 'field', or a {name: value} map for all fields."
      }
     },
     "required": [
@@ -1069,66 +1105,68 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Scripts.SerializedFieldCommands.GetSerializedFields"
+     "methodName": "Unity.Pipeline.Editor.Commands.Scripts.SerializedFieldCommands.GetFields"
     }
    }
   },
   {
-   "name": "batch",
-   "description": "Run multiple registered commands in one transactional request. Later ops can reference earlier results with \"$<id-or-index>.<jsonPath>\" (e.g. \"$0.instanceId\"; \"$$\" escapes a literal '$'). transactional=true (default) groups every op into one Undo step and reverts all applied ops if any op fails; commands that mutate outside the Undo system (asset/file/settings writes) are rejected unless transactional=false. on_error=abort|continue (continue forces transactional=false); dry_run validates without mutating; time_budget_ms (default 50000) bounds execution \u2014 when exceeded the remaining ops are skipped and a transactional batch rolls back (submit long batches with \"job\": true). Excludes build, switch_build_target, package_*, editor_play/stop/pause, recompile, eval, eval_file, run_script, menu, open_scene/create_scene, async commands (run_tests/list_tests), runtime-only commands, and nested batch.",
+   "name": "job batch",
+   "formerly": "batch",
+   "description": "Run multiple registered commands in one transactional request. Later ops can reference earlier results with \"$<id-or-index>.<jsonPath>\" (e.g. \"$0.instanceId\"; \"$$\" escapes a literal '$'). transactional=true (default) groups every op into one Undo step and reverts all applied ops if any op fails; commands that mutate outside the Undo system (asset/file/settings writes) are rejected unless transactional=false. on-error=abort|continue (continue forces transactional=false); dry-run validates without mutating; timeout (seconds, default 60) bounds execution — when it is about to run out the remaining ops are skipped and a transactional batch rolls back (submit long batches with \"job\": true). Excludes build run, build.target switch, the package commands, editor.playmode start/stop/pause, script recompile, script eval, script run, editor invoke_menu, scene open/scene create, async commands (test run/test list), runtime-only commands, and nested job batch.",
    "tags": [
     "batch"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "operations",
-     "description": "Ordered operations to run; each is { id?, command, params }. Max 200.",
+     "description": "Ordered operations to run; each is { id?, command, params }, with command written as \"<group> <name>\" (e.g. \"gameobject create\"). Max 200.",
      "type": "List`1",
      "required": true,
      "defaultValue": null
     },
     {
      "name": "transactional",
-     "description": "Group all ops into one Undo step and revert every applied op if any op fails. Default true. Forced false when on_error=continue. Rejects commands whose mutations Undo cannot revert (asset/file/settings writes).",
+     "description": "Group all ops into one Undo step and revert every applied op if any op fails. Default true. Forced false when on-error=continue. Rejects commands whose mutations Undo cannot revert (asset/file/settings writes).",
      "type": "Boolean",
      "required": false,
      "defaultValue": true
     },
     {
-     "name": "on_error",
+     "name": "on-error",
      "description": "abort (default): stop at the first failing op. continue: run every op, collecting per-op errors (forces transactional=false).",
      "type": "String",
      "required": false,
      "defaultValue": "abort"
     },
     {
-     "name": "dry_run",
+     "name": "dry-run",
      "description": "Validate command names, parameters, reference topology and excluded commands without mutating anything.",
      "type": "Boolean",
      "required": false,
      "defaultValue": false
     },
     {
-     "name": "result_fields",
+     "name": "result-fields",
      "description": "Optional per-op result projection: map of op id-or-index -> array of result field paths to keep (context economy).",
      "type": "JObject",
      "required": false,
      "defaultValue": null
     },
     {
-     "name": "time_budget_ms",
-     "description": "Cooperative time budget for the whole batch in milliseconds (default 50000, max 3600000). Checked before each op after the first; when exhausted the remaining ops are skipped and a transactional batch rolls back. Use \"job\": true for long batches.",
-     "type": "Int32",
+     "name": "timeout",
+     "description": "Timeout for the whole batch in seconds (default 60). Checked before each op after the first; when it is about to run out the remaining ops are skipped and a transactional batch rolls back. Use \"job\": true for long batches.",
+     "type": "Double",
      "required": false,
-     "defaultValue": 50000
+     "defaultValue": 60.0
     }
    ],
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "batch",
-    "description": "Run multiple registered commands in one transactional request. Later ops can reference earlier results with \"$<id-or-index>.<jsonPath>\" (e.g. \"$0.instanceId\"; \"$$\" escapes a literal '$'). transactional=true (default) groups every op into one Undo step and reverts all applied ops if any op fails; commands that mutate outside the Undo system (asset/file/settings writes) are rejected unless transactional=false. on_error=abort|continue (continue forces transactional=false); dry_run validates without mutating; time_budget_ms (default 50000) bounds execution \u2014 when exceeded the remaining ops are skipped and a transactional batch rolls back (submit long batches with \"job\": true). Excludes build, switch_build_target, package_*, editor_play/stop/pause, recompile, eval, eval_file, run_script, menu, open_scene/create_scene, async commands (run_tests/list_tests), runtime-only commands, and nested batch.",
+    "title": "job batch",
+    "description": "Run multiple registered commands in one transactional request. Later ops can reference earlier results with \"$<id-or-index>.<jsonPath>\" (e.g. \"$0.instanceId\"; \"$$\" escapes a literal '$'). transactional=true (default) groups every op into one Undo step and reverts all applied ops if any op fails; commands that mutate outside the Undo system (asset/file/settings writes) are rejected unless transactional=false. on-error=abort|continue (continue forces transactional=false); dry-run validates without mutating; timeout (seconds, default 60) bounds execution — when it is about to run out the remaining ops are skipped and a transactional batch rolls back (submit long batches with \"job\": true). Excludes build run, build.target switch, the package commands, editor.playmode start/stop/pause, script recompile, script eval, script run, editor invoke_menu, scene open/scene create, async commands (test run/test list), runtime-only commands, and nested job batch.",
     "properties": {
      "operations": {
       "type": "array",
@@ -1141,7 +1179,7 @@
         },
         "command": {
          "type": "string",
-         "description": "Name of the registered command to run."
+         "description": "The command to run, written as \"<group> <name>\" (e.g. \"gameobject create\")."
         },
         "params": {
          "type": "string",
@@ -1153,31 +1191,31 @@
        ],
        "additionalProperties": false
       },
-      "description": "Ordered operations to run; each is { id?, command, params }. Max 200."
+      "description": "Ordered operations to run; each is { id?, command, params }, with command written as \"<group> <name>\" (e.g. \"gameobject create\"). Max 200."
      },
      "transactional": {
       "type": "boolean",
-      "description": "Group all ops into one Undo step and revert every applied op if any op fails. Default true. Forced false when on_error=continue. Rejects commands whose mutations Undo cannot revert (asset/file/settings writes).",
+      "description": "Group all ops into one Undo step and revert every applied op if any op fails. Default true. Forced false when on-error=continue. Rejects commands whose mutations Undo cannot revert (asset/file/settings writes).",
       "default": true
      },
-     "on_error": {
+     "on-error": {
       "type": "string",
       "description": "abort (default): stop at the first failing op. continue: run every op, collecting per-op errors (forces transactional=false).",
       "default": "abort"
      },
-     "dry_run": {
+     "dry-run": {
       "type": "boolean",
       "description": "Validate command names, parameters, reference topology and excluded commands without mutating anything.",
       "default": false
      },
-     "result_fields": {
+     "result-fields": {
       "type": "string",
       "description": "Optional per-op result projection: map of op id-or-index -> array of result field paths to keep (context economy)."
      },
-     "time_budget_ms": {
-      "type": "integer",
-      "description": "Cooperative time budget for the whole batch in milliseconds (default 50000, max 3600000). Checked before each op after the first; when exhausted the remaining ops are skipped and a transactional batch rolls back. Use \"job\": true for long batches.",
-      "default": 50000
+     "timeout": {
+      "type": "number",
+      "description": "Timeout for the whole batch in seconds (default 60). Checked before each op after the first; when it is about to run out the remaining ops are skipped and a transactional batch rolls back. Use \"job\": true for long batches.",
+      "default": 60.0
      }
     },
     "required": [
@@ -1191,12 +1229,14 @@
    }
   },
   {
-   "name": "open_scene",
+   "name": "scene open",
+   "formerly": "open_scene",
    "description": "Open an existing scene from the given path.",
    "tags": [
     "scenes"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": false,
    "parameters": [
     {
      "name": "path",
@@ -1216,7 +1256,7 @@
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "open_scene",
+    "title": "scene open",
     "description": "Open an existing scene from the given path.",
     "properties": {
      "path": {
@@ -1235,29 +1275,31 @@
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.OpenScene"
+     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.Open"
     }
    }
   },
   {
-   "name": "list_open_scenes",
+   "name": "scene list_open",
+   "formerly": "list_open_scenes",
    "description": "List all currently open scenes with their load/active/dirty state.",
    "tags": [
     "scenes"
    ],
    "package": "Unity.Pipeline.Editor",
+   "readOnly": true,
    "parameters": [],
    "schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
-    "title": "list_open_scenes",
+    "title": "scene list_open",
     "description": "List all currently open scenes with their load/active/dirty state.",
     "properties": {},
     "required": [],
     "additionalProperties": false,
     "x-command-metadata": {
      "mainThreadRequired": true,
-     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.ListOpenScenes"
+     "methodName": "Unity.Pipeline.Editor.Commands.Scenes.SceneCommands.ListOpen"
     }
    }
   }

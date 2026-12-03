@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace CoAuthoring.Commands;
 
 /// <summary>
-/// Reads commands the way <c>unity command</c> does: a line (<c>"create_gameobject --name Box --primitive cube"</c>),
+/// Reads commands the way <c>unity command</c> does: a line (<c>"gameobject create --name Box --primitive cube"</c>),
 /// split tokens (<c>argv</c>), or a structured <c>{command, params}</c>. The first token names the command; the rest
 /// bind as <c>--name value</c>, <c>--name=value</c>, a bare <c>--flag</c> for booleans, or positionally to the
 /// required parameters in order. JSON values (<c>[1,2,3]</c>, <c>{"path":"…"}</c>) are taken wherever a parameter
@@ -56,15 +56,24 @@ public static class CommandLine
         return tokens;
     }
 
-    /// <summary>The command the first token names.</summary>
-    public static CommandDef Resolve(Catalog catalog, IReadOnlyList<string> tokens)
+    /// <summary>
+    /// The command the first tokens name, and how many tokens that took: the package's commands are typed as a group
+    /// and a name ("gameobject create"), custom ones as one word ("scatter_prefab"), and the names before
+    /// com.unity.pipeline 1.0 ("create_gameobject") still work.
+    /// </summary>
+    public static (CommandDef Def, int Used) Resolve(Catalog catalog, IReadOnlyList<string> tokens)
     {
         if (tokens.Count == 0) throw CommandException.Bad("empty command; GET …/commands lists what is available");
+        if (tokens.Count >= 2 && !tokens[1].StartsWith('-') && catalog.Find($"{tokens[0]} {tokens[1]}") is { } two) return (two, 2);
         var name = tokens[0];
-        if (catalog.Find(name) is { } def) return def;
-        var near = catalog.All.Where(c => c.Name.Contains(name, StringComparison.OrdinalIgnoreCase)
-            || name.Split('_').Any(part => part.Length > 2 && c.Name.Contains(part, StringComparison.OrdinalIgnoreCase))).Take(8).Select(c => c.Name).ToList();
-        throw CommandException.NotFound($"Command Not Found: {name}. " + (near.Count > 0 ? $"Did you mean: {string.Join(", ", near)}?" : "GET …/commands lists the commands."));
+        if (catalog.Find(name) is { } def) return (def, 1);
+        // "gameobject" alone, or a mistyped name: list what's close.
+        var words = name.Split('_', '.', ' ').Where(w => w.Length > 2).ToList();
+        var near = catalog.All.Where(c => c.Name.StartsWith(name + " ", StringComparison.OrdinalIgnoreCase)
+            || c.Name.Contains(name, StringComparison.OrdinalIgnoreCase)
+            || words.Any(w => c.Name.Contains(w, StringComparison.OrdinalIgnoreCase))).Take(8).Select(c => c.Name).ToList();
+        var typed = tokens.Count >= 2 && !tokens[1].StartsWith('-') ? $"{tokens[0]} {tokens[1]}" : name;
+        throw CommandException.NotFound($"Command Not Found: {typed}. " + (near.Count > 0 ? $"Did you mean: {string.Join(", ", near)}?" : "GET …/commands lists the commands."));
     }
 
     /// <summary>Binds argument tokens to a command's parameters.</summary>
@@ -79,8 +88,8 @@ public static class CommandLine
             var name = a[2..];
             string? value = null;
             if (name.IndexOf('=') is var eq and > 0) { value = name[(eq + 1)..]; name = name[..eq]; }
-            name = name.Replace('-', '_');
             var p = def.Param(name) ?? throw UnknownParam(def, name);
+            name = p.Key();
             if (value is null)
             {
                 if (p.Kind == ParamKind.Bool && (i + 1 >= args.Count || !IsBoolText(args[i + 1]))) { bound[name] = true; continue; }
@@ -89,10 +98,10 @@ public static class CommandLine
             }
             bound[name] = Parse(p, value);
         }
-        var free = def.Params.Where(p => !bound.ContainsKey(p.Name)).OrderByDescending(p => p.Required).ToList();
+        var free = def.Params.Where(p => !bound.ContainsKey(p.Key())).OrderByDescending(p => p.Required).ToList();
         if (positional.Count > free.Count)
             throw CommandException.Bad($"too many arguments for '{def.Name}': {string.Join(' ', positional)}. {Usage(def)}");
-        for (var i = 0; i < positional.Count; i++) bound[free[i].Name] = Parse(free[i], positional[i]);
+        for (var i = 0; i < positional.Count; i++) bound[free[i].Key()] = Parse(free[i], positional[i]);
         return Normalize(def, bound);
     }
 
@@ -102,17 +111,16 @@ public static class CommandLine
         var result = new JsonObject();
         foreach (var (key, value) in given)
         {
-            var name = key.Replace('-', '_');
-            var p = def.Param(name) ?? throw UnknownParam(def, name);
-            result[name] = value is JsonValue v && v.TryGetValue<string>(out var s) && !s.StartsWith('$') && p.Kind is not ParamKind.String and not ParamKind.Handle
+            var p = def.Param(key) ?? throw UnknownParam(def, key);
+            result[p.Key()] = value is JsonValue v && v.TryGetValue<string>(out var s) && !s.StartsWith('$') && p.Kind is not ParamKind.String and not ParamKind.Handle
                 ? Parse(p, s)
                 : value?.DeepClone();
         }
         foreach (var p in def.Params)
         {
-            if (result.ContainsKey(p.Name)) continue;
+            if (result.ContainsKey(p.Key())) continue;
             if (p.Required && requireAll) throw CommandException.Bad($"'{def.Name}' needs --{p.Name}: {p.Description} {Usage(def)}");
-            if (p.Default is not null) result[p.Name] = p.Default.DeepClone();
+            if (p.Default is not null) result[p.Key()] = p.Default.DeepClone();
         }
         return JsonNode.Parse(result.ToJsonString())!.AsObject();
     }

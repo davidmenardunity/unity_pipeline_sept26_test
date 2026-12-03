@@ -33,7 +33,7 @@ static class CoAuthoringEndpoints
         g.MapPost("/commands", async (Pipelines p, string wb, HttpRequest request, CancellationToken ct) =>
         {
             var body = await JsonNode.ParseAsync(request.Body, cancellationToken: ct) as JsonObject;
-            if (body == null) return Results.BadRequest(new { error = "the body must be {\"commands\": [\"create_gameobject --name Box\", …]}" });
+            if (body == null) return Results.BadRequest(new { error = "the body must be {\"commands\": [\"gameobject create --name Box\", …]}" });
             var (actor, kind) = Actor(request);
             var session = await SessionsOf(p).GetAsync(wb, ct);
             try
@@ -213,6 +213,10 @@ static class CoAuthoringEndpoints
     {
         PipelineClient C => pipelines.Default;
 
+        // The service settled on a newer revision and no longer reads this one.
+        static bool Gone(PipelineApiException e) =>
+            e.Status == 409 && (e.Code is "revision_superseded" or "snapshot_unavailable" || e.CauseCode is "revision_superseded" or "snapshot_unavailable");
+
         // The revision reads can use: the validated one, else the head.
         public async Task<string> HeadAsync(string wb, CancellationToken ct)
         {
@@ -224,12 +228,14 @@ static class CoAuthoringEndpoints
         {
             try { return Encoding.UTF8.GetString(await C.GetFileAsync(wb, rev, path, null, ct)).TrimStart('﻿'); }
             catch (PipelineApiException e) when (e.Status == 404) { return null; }
+            catch (PipelineApiException e) when (Gone(e)) { throw new RevisionGoneException(rev, e); }
         }
 
         public async Task<string?> GuidOfAsync(string wb, string rev, string path, CancellationToken ct)
         {
             try { return await C.ResolveGuidAsync(wb, rev, path, null, ct); }
             catch (PipelineApiException e) when (e.Status == 404) { return null; }
+            catch (PipelineApiException e) when (Gone(e)) { throw new RevisionGoneException(rev, e); }
         }
 
         // Right after the project service starts, the asset index answers 202 with nothing for a while: retry a little.
@@ -243,6 +249,7 @@ static class CoAuthoringEndpoints
                     if ((await C.GetAssetAsync(wb, rev, guid, ct)).Path is { Length: > 0 } p) return p.TrimStart('/');
                 }
                 catch (PipelineApiException e) when (e.Status == 404) { return null; }
+                catch (PipelineApiException e) when (Gone(e)) { throw new RevisionGoneException(rev, e); }
             }
             return null;
         }

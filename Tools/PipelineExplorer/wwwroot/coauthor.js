@@ -155,7 +155,7 @@
     CO.items.clear();
     rt("Clear");
     render();
-    const r = await run([`open_scene --path "${path}"`], { quiet: true });
+    const r = await run([`scene open --path "${path}"`], { quiet: true });
     if (r.results[0].status !== "ok") return;
     sendPresence(true);
     await refreshScene(true);
@@ -207,15 +207,15 @@
     else if (r.type === "selected") { CO.selected = findNode(r.id) ?? CO.items.get(r.id) ?? null; renderSelection(); renderHierarchy(); }
     else if (r.type === "moved") moved(r);
     else if (r.type === "placed") placed(r);
-    else if (r.type === "delete" && CO.items.has(r.id)) run([{ command: "delete_gameobject", params: { target: { fileId: r.id } } }]);
+    else if (r.type === "delete" && CO.items.has(r.id)) run([{ command: "gameobject delete", params: { target: { fileId: r.id } } }]);
   }
 
-  // A move in the view: world values, sent as set_transform (local to the object's parent).
+  // A move in the view: world values, sent as gameobject set_transform (local to the object's parent).
   async function moved(r) {
     const item = CO.items.get(r.id);
     if (!item) return;
     const local = toLocal(item.parentWorld, { p: r.pos, q: r.rot, s: r.scale });
-    await run([{ command: "set_transform", params: { target: { fileId: item.id }, position: local.p, rotation: eulerOf(local.q), scale: local.s } }]);
+    await run([{ command: "gameobject set_transform", params: { target: { fileId: item.id }, position: local.p, rotation: eulerOf(local.q), scale: local.s } }]);
   }
 
   // A prefab dropped in the view: the runtime places a stand-in where it lands; then the commands add it.
@@ -236,8 +236,8 @@
     pendingDrops.delete(r.id);
     rt("Remove", { id: r.id });   // the real one comes back from the draft
     await run([
-      { id: "new", command: "instantiate_prefab", params: { prefab: path } },
-      { command: "set_transform", params: { target: "$new.globalId", position: r.pos, rotation: eulerOf(r.rot) } },
+      { id: "new", command: "prefab instantiate", params: { prefab: path } },
+      { command: "gameobject set_transform", params: { target: "$new.globalId", position: r.pos, rotation: eulerOf(r.rot) } },
     ], { transaction: true });
   }
 
@@ -482,9 +482,9 @@
     put($("coSelection"), i ? h("div", { class: "section", style: "padding:10px 16px" },
       h("h2", {}, i.name), h("div", { class: "muted small mono" }, i.hierarchyPath, " · &", i.id),
       h("div", { class: "actions", style: "margin-top:6px" },
-        h("button", { class: "btn small", onclick: () => { $("coInput").value = `set_transform --target "${i.hierarchyPath}" --position [0,0,0]`; $("coInput").focus(); } }, "Move…"),
-        h("button", { class: "btn small", onclick: () => run([{ command: "get_component_properties", params: { target: { fileId: i.id } } }]) }, "Properties"),
-        h("button", { class: "btn small ghost", onclick: () => run([{ command: "delete_gameobject", params: { target: { fileId: i.id } } }]) }, "Delete"))) : null);
+        h("button", { class: "btn small", onclick: () => { $("coInput").value = `gameobject set_transform --target "${i.hierarchyPath}" --position [0,0,0]`; $("coInput").focus(); } }, "Move…"),
+        h("button", { class: "btn small", onclick: () => run([{ command: "component get_properties", params: { target: { fileId: i.id } } }]) }, "Properties"),
+        h("button", { class: "btn small ghost", onclick: () => run([{ command: "gameobject delete", params: { target: { fileId: i.id } } }]) }, "Delete"))) : null);
   }
 
   // ── the command box ──────────────────────────────────────────────────

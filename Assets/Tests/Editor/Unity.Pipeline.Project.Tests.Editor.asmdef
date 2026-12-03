@@ -10,7 +10,8 @@
         "Unity.Pipeline.SceneViewer.Editor",
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.RenderPipelines.Core.Runtime",
-        "Unity.Pipeline.Project.PipelineCheck.Editor"
+        "Unity.Pipeline.Project.PipelineCheck.Editor",
+        "Unity.Pipeline.LevelEditor"
     ],
     "includePlatforms": [
         "Editor"

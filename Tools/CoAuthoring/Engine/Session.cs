@@ -159,19 +159,47 @@ public sealed class Session : IDisposable
     internal async Task<string?> ReadAsync(string path, CancellationToken ct)
     {
         if (files.TryGetValue(path, out var text)) return text;
-        text = await source.ReadTextAsync(Workbench, ReadRevision, path, ct);
+        text = await AtReadRevisionAsync(rev => source.ReadTextAsync(Workbench, rev, path, ct), ct);
         if (text != null) files[path] = text;
         return text;
     }
 
     internal async Task<string?> GuidOfAsync(string path, CancellationToken ct) =>
-        guids.TryGetValue(path, out var g) ? g : guids[path] = await source.GuidOfAsync(Workbench, ReadRevision, path, ct);
+        guids.TryGetValue(path, out var g) ? g : guids[path] = await AtReadRevisionAsync(rev => source.GuidOfAsync(Workbench, rev, path, ct), ct);
 
     internal async Task<string?> PathOfAsync(string guid, CancellationToken ct) =>
-        paths.TryGetValue(guid, out var p) ? p : paths[guid] = (await source.PathOfAsync(Workbench, ReadRevision, guid, ct))?.TrimStart('/');
+        paths.TryGetValue(guid, out var p) ? p : paths[guid] = (await AtReadRevisionAsync(rev => source.PathOfAsync(Workbench, rev, guid, ct), ct))?.TrimStart('/');
 
     internal async Task<string?> FindScriptAsync(string type, CancellationToken ct) =>
-        scripts.TryGetValue(type, out var g) ? g : scripts[type] = await source.FindScriptAsync(Workbench, ReadRevision, type, ct);
+        scripts.TryGetValue(type, out var g) ? g : scripts[type] = await AtReadRevisionAsync(rev => source.FindScriptAsync(Workbench, rev, type, ct), ct);
+
+    readonly SemaphoreSlim readMove = new(1, 1);
+
+    // The workbench can replace the revision the draft reads at (it settles on a newer one and drops the old
+    // snapshot): reads then move to its latest revision. What the draft already holds stays as it is, and a save
+    // still checks the files it changed against the workbench's head.
+    async Task<T> AtReadRevisionAsync<T>(Func<string, Task<T>> read, CancellationToken ct)
+    {
+        var rev = ReadRevision;
+        try { return await read(rev); }
+        catch (RevisionGoneException)
+        {
+            await readMove.WaitAsync(ct);
+            try
+            {
+                if (ReadRevision == rev)
+                {
+                    var head = await source.HeadAsync(Workbench, ct);
+                    if (head == rev) throw;
+                    ReadRevision = head;
+                    // Lookups made at the old revision may not hold at the new one.
+                    guids.Clear(); paths.Clear(); scripts.Clear();
+                }
+            }
+            finally { readMove.Release(); }
+            return await read(ReadRevision);
+        }
+    }
 
     // A prefab's root, read once (and shared by concurrent callers). Safe off the queue: it reads the draft's copy
     // when there is one, else the workbench, without adding to the draft.
@@ -187,7 +215,7 @@ public sealed class Session : IDisposable
     {
         var path = await PathOfAsync(guid, CancellationToken.None);
         if (path == null || !path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)) return null;
-        var text = files.TryGetValue(path, out var t) ? t : await source.ReadTextAsync(Workbench, ReadRevision, path, CancellationToken.None);
+        var text = files.TryGetValue(path, out var t) ? t : await AtReadRevisionAsync(rev => source.ReadTextAsync(Workbench, rev, path, CancellationToken.None), CancellationToken.None);
         return text != null && UnityFile.IsYaml(text) ? PrefabRoot.Read(UnityFile.Parse(text)) : null;
     }
 
@@ -292,6 +320,14 @@ public sealed class Session : IDisposable
     /// Every change since the last save as one commit on the workbench (on its branch), with a message. If someone
     /// committed to a file the draft changed meanwhile, nothing is committed (a conflict).
     /// </summary>
+    // A file as the draft's base revision had it; once the workbench replaced that revision, as the revision the
+    // draft read it at instead.
+    async Task<string?> BaseTextAsync(string path, CancellationToken ct)
+    {
+        try { return await source.ReadTextAsync(Workbench, BaseRevision, path, ct); }
+        catch (RevisionGoneException) when (ReadRevision != BaseRevision) { return await source.ReadTextAsync(Workbench, ReadRevision, path, ct); }
+    }
+
     public Task<JsonObject> SaveAsync(string actor, string? message, CancellationToken ct) => Enqueue(async () =>
     {
         if (dirty.Count == 0) throw new CommandException(ErrorCodes.Invalid, "Nothing to save: the draft has no changes.");
@@ -301,7 +337,7 @@ public sealed class Session : IDisposable
         {
             var clash = new List<string>();
             foreach (var p in dirty)
-                if (await source.ReadTextAsync(Workbench, head, p, ct) != await source.ReadTextAsync(Workbench, BaseRevision, p, ct)) clash.Add(p);
+                if (await source.ReadTextAsync(Workbench, head, p, ct) != await BaseTextAsync(p, ct)) clash.Add(p);
             if (clash.Count > 0)
                 throw new CommandException(ErrorCodes.Conflict,
                     $"The workbench moved to revision {head}, and {string.Join(", ", clash)} changed there too. Discard the draft, or save those changes elsewhere first.",

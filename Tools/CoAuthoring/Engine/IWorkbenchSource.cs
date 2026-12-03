@@ -21,3 +21,13 @@ public interface IWorkbenchSource
     /// <summary>Commits files as one new revision on top of <paramref name="baseRevision"/>; returns it.</summary>
     Task<string> CommitAsync(string workbench, string baseRevision, IReadOnlyList<(string Path, string Text)> files, string message, CancellationToken ct);
 }
+
+/// <summary>
+/// A revision that can no longer be read: the workbench replaced it with a newer one (the Pipeline API answers
+/// 409 revision_superseded once it settles on another revision and drops the old snapshot).
+/// </summary>
+public sealed class RevisionGoneException(string revision, Exception? inner = null)
+    : Exception($"Revision '{revision}' can no longer be read: the workbench replaced it.", inner)
+{
+    public string Revision { get; } = revision;
+}

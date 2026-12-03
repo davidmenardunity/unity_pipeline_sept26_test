@@ -16,9 +16,12 @@ namespace CoAuthoring.Commands;
 public sealed class Catalog
 {
     readonly Dictionary<string, CommandDef> byName = new(StringComparer.Ordinal);
+    readonly Dictionary<string, CommandDef> byAlias = new(StringComparer.Ordinal);
 
     public IReadOnlyCollection<CommandDef> All => byName.Values;
-    public CommandDef? Find(string name) => byName.TryGetValue(name, out var d) ? d : null;
+
+    /// <summary>A command by the name the package types ("gameobject create"), or by its former name ("create_gameobject").</summary>
+    public CommandDef? Find(string name) => byName.TryGetValue(name, out var d) ? d : byAlias.TryGetValue(name, out var a) ? a : null;
 
     /// <summary>Package commands the catalog lists but this service can't run on the data model (Editor-only work).</summary>
     public IReadOnlyList<string> NotImplemented { get; private set; } = [];
@@ -48,6 +51,7 @@ public sealed class Catalog
                     p["required"]?.GetValue<bool>() ?? false, p["defaultValue"]?.DeepClone())).ToList(),
                 Writes = handler.Writes,
                 Run = handler.Run,
+                Aliases = cmd["formerly"]?.GetValue<string>() is { } formerly ? [formerly] : [],
             });
         }
         c.NotImplemented = missing;
@@ -58,6 +62,7 @@ public sealed class Catalog
     {
         if (byName.ContainsKey(def.Name)) throw new InvalidOperationException($"Two commands are named {def.Name}.");
         byName[def.Name] = def;
+        foreach (var alias in def.Aliases) byAlias.TryAdd(alias, def);
     }
 
     // ── custom commands ───────────────────────────────────────────────────
@@ -138,8 +143,7 @@ public sealed class Catalog
 
     static CommandDef FromMethod(MethodInfo method, CustomAttributeData attr)
     {
-        var name = (string)attr.ConstructorArguments[0].Value!;
-        var description = attr.ConstructorArguments.Count > 1 ? (string?)attr.ConstructorArguments[1].Value ?? "" : "";
+        var (name, description) = NameOf(method, attr);
         var tags = attr.NamedArguments.FirstOrDefault(n => n.MemberName == "Tags").TypedValue.Value is IEnumerable<CustomAttributeTypedArgument> t
             ? t.Select(x => (string)x.Value!).ToList() : [];
         var parameters = method.GetParameters();
@@ -170,6 +174,36 @@ public sealed class Catalog
                 return Task.FromResult(result is null ? null : JsonSerializer.SerializeToNode(result, result.GetType()));
             },
         };
+    }
+
+    /// <summary>
+    /// The name a command is typed by, the way com.unity.pipeline names it: [CliCommand(group, name, description)]
+    /// is "group name"; [CliCommand("a.b.name", description)] is "a.b name", and a name with no dot is in the global
+    /// group, typed as just the name; [CliCommand(description)] takes the group from the declaring type's namespace and
+    /// class (lowercased) and the name from the method (ScatterProps is scatter_props).
+    /// </summary>
+    static (string Name, string Description) NameOf(MethodInfo method, CustomAttributeData attr)
+    {
+        var args = attr.ConstructorArguments.Select(a => a.Value as string).ToList();
+        static string Typed(string group, string name) => group is "" or "global" ? name : $"{group} {name}";
+        switch (args.Count)
+        {
+            case >= 3:
+                return (Typed(args[0] ?? "", args[1] ?? ""), args[2] ?? "");
+            case 2:
+            {
+                var full = args[0] ?? "";
+                var dot = full.LastIndexOf('.');
+                return (dot < 0 ? full : Typed(full[..dot], full[(dot + 1)..]), args[1] ?? "");
+            }
+            default:
+            {
+                var type = method.DeclaringType!;
+                var group = (string.IsNullOrEmpty(type.Namespace) ? type.Name : $"{type.Namespace}.{type.Name}").ToLowerInvariant();
+                var snake = System.Text.RegularExpressions.Regex.Replace(method.Name, "(?<=[a-z0-9])([A-Z])", "_$1").ToLowerInvariant();
+                return (Typed(group, snake), args.FirstOrDefault() ?? "");
+            }
+        }
     }
 
     static string TypeName(Type t) => t == typeof(string) ? "String" : t == typeof(bool) ? "Boolean" : t == typeof(int) ? "Int32" : t == typeof(long) ? "Int64"

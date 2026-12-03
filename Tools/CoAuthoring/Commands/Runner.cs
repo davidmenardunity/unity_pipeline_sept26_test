@@ -12,6 +12,9 @@ namespace CoAuthoring.Commands;
 /// </summary>
 public sealed class Runner(Catalog catalog)
 {
+    /// <summary>The package's batch command (it was "batch" before com.unity.pipeline 1.0).</summary>
+    public const string Batch = "job batch";
+
     sealed record Parsed(int Index, string? Id, CommandDef? Def, JsonObject? Args, Exception? Error, string Text);
 
     public sealed record Request(string Actor, string Kind, string? Scene, JsonObject Body, string? IdempotencyKey);
@@ -19,7 +22,7 @@ public sealed class Runner(Catalog catalog)
     public async Task<JsonObject> RunAsync(Session session, Request request, CancellationToken ct)
     {
         var commands = request.Body["commands"] as JsonArray
-            ?? throw CommandException.Bad("the body must be {\"commands\": [\"create_gameobject --name Box\", …]}");
+            ?? throw CommandException.Bad("the body must be {\"commands\": [\"gameobject create --name Box\", …]}");
         if (commands.Count == 0) throw CommandException.Bad("'commands' is empty");
         if (commands.Count > 500) throw CommandException.Bad("at most 500 commands per request");
         if (session.TryReplay(request.IdempotencyKey, out var replay)) return replay!;
@@ -50,8 +53,8 @@ public sealed class Runner(Catalog catalog)
                 {
                     text = line;
                     var tokens = CommandLine.Tokenize(line);
-                    var def = CommandLine.Resolve(catalog, tokens);
-                    return new Parsed(index, null, def, CommandLine.Bind(def, tokens.Skip(1).ToList()), null, line);
+                    var (def, used) = CommandLine.Resolve(catalog, tokens);
+                    return new Parsed(index, null, def, CommandLine.Bind(def, tokens.Skip(used).ToList()), null, line);
                 }
                 case JsonObject o:
                 {
@@ -60,13 +63,13 @@ public sealed class Runner(Catalog catalog)
                     {
                         var tokens = argv.Select(t => t?.ToString() ?? "").ToList();
                         text = string.Join(' ', tokens);
-                        var def = CommandLine.Resolve(catalog, tokens);
-                        return new Parsed(index, id, def, CommandLine.Bind(def, tokens.Skip(1).ToList()), null, text);
+                        var (def, used) = CommandLine.Resolve(catalog, tokens);
+                        return new Parsed(index, id, def, CommandLine.Bind(def, tokens.Skip(used).ToList()), null, text);
                     }
                     if (o["command"] is JsonValue name)
                     {
                         text = name.GetValue<string>();
-                        var def = CommandLine.Resolve(catalog, CommandLine.Tokenize(text));
+                        var (def, _) = CommandLine.Resolve(catalog, CommandLine.Tokenize(text));
                         var given = (o["params"] ?? o["parameters"]) as JsonObject ?? new JsonObject();
                         // "$0.id" references are substituted when the command runs; required ones may still be references here.
                         return new Parsed(index, id, def, CommandLine.Normalize(def, (JsonObject)given.DeepClone()), null, text);
@@ -94,7 +97,7 @@ public sealed class Runner(Catalog catalog)
             {
                 JsonNode? value;
                 JsonObject? changes = null;
-                if (p.Def!.Name == "batch") value = await RunBatch(ctx, SubstituteExcept(p.Args!, done, "operations"));
+                if (p.Def!.Name == Batch) value = await RunBatch(ctx, SubstituteExcept(p.Args!, done, "operations"));
                 else
                 {
                     var scope = ctx.Session.NewScope(ctx.Request.Actor, ctx.Request.Kind, ctx.Request.Scene, ctx.Ct);
@@ -119,7 +122,7 @@ public sealed class Runner(Catalog catalog)
     {
         if (parsed.FirstOrDefault(p => p.Error != null) is { } bad)
             return parsed.Select(p => p == bad ? Error(ctx, p, p.Error!) : Status(p, "skipped")).Cast<JsonNode>().ToList();
-        if (parsed.FirstOrDefault(p => p.Def!.Name == "batch") is { } nested)
+        if (parsed.FirstOrDefault(p => p.Def!.Name == Batch) is { } nested)
             return parsed.Select(p => p == nested ? Error(ctx, p, CommandException.Bad("batch can't run inside a transaction")) : Status(p, "skipped")).Cast<JsonNode>().ToList();
         var scope = ctx.Session.NewScope(ctx.Request.Actor, ctx.Request.Kind, ctx.Request.Scene, ctx.Ct);
         var values = new JsonNode?[parsed.Count];
@@ -146,9 +149,8 @@ public sealed class Runner(Catalog catalog)
         if (ops.Count > 200) throw CommandException.Bad("at most 200 operations per batch");
         var onError = args["on_error"]?.GetValue<string>() ?? "abort";
         var transactional = (args["transactional"]?.GetValue<bool>() ?? true) && onError != "continue";
-        var parsed = ops.Select((o, i) => o is JsonObject op && op["command"]?.GetValue<string>() == "batch"
-            ? new Parsed(i, op["id"]?.GetValue<string>(), null, null, CommandException.Bad("batch can't be nested"), "batch")
-            : Parse(i, o)).ToList();
+        var parsed = ops.Select((o, i) => Parse(i, o))
+            .Select(p => p.Def?.Name == Batch ? p with { Def = null, Args = null, Error = CommandException.Bad("batch can't be nested") } : p).ToList();
         if (args["dry_run"]?.GetValue<bool>() == true)
             return new JsonObject
             {
