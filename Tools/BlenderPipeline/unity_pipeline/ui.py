@@ -7,7 +7,7 @@ import bpy
 from bpy.props import BoolProperty, IntProperty, StringProperty
 
 from . import client, formats
-from .ops import session
+from .ops import CHANGE_ICON, session
 from .state import S, busy_text
 
 ICON = {"INFO": "INFO", "OK": "CHECKMARK", "ERROR": "ERROR"}
@@ -47,7 +47,7 @@ class UNITY_PIPELINE_MT_workbenches(bpy.types.Menu):
     def draw(self, context):
         wbs = S.workbenches_on(S.branch)
         if not wbs:
-            self.layout.label(text=f"No workbench on {S.branch}: create one in Pipeline Explorer")
+            self.layout.label(text=f"No workbench on {S.branch} yet")
 
         def item(w):
             commit = (w.get("upstreamRevision") or "")[:7]
@@ -66,6 +66,8 @@ class UNITY_PIPELINE_MT_workbenches(bpy.types.Menu):
             self.layout.label(text="Branch unknown (made elsewhere, from an older commit)")
             for w in unknown:
                 item(w)
+        self.layout.separator()
+        self.layout.operator("unity_pipeline.new_workbench", text=f"New workbench on {S.branch}…", icon="ADD")
 
 
 def wrap(text, context):
@@ -117,9 +119,13 @@ class UNITY_PIPELINE_PT_main(bpy.types.Panel):
         row.label(text="Workbench")
         row.menu("UNITY_PIPELINE_MT_workbenches", text=(S.wb or "(none)")[:8])
         layout.label(text=S.wb_status, icon="CHECKMARK" if S.rev else "SORTTIME" if S.wb else "ERROR")
-        current = next((w for w in S.workbenches if w["workbenchId"] == S.wb), None)
+        current = S.current()
         if current and S.behind(current):
             layout.label(text=f"Older than {S.branch}'s latest commit", icon="INFO")
+        row = layout.row(align=True)
+        row.operator("unity_pipeline.new_workbench", text="New…", icon="ADD")
+        row.operator("unity_pipeline.sync", text="Update from git", icon="IMPORT")
+        row.operator("unity_pipeline.delete_workbench", text="", icon="TRASH")
         layout.operator("unity_pipeline.publish", text="Publish to git…", icon="EXPORT")
         row = layout.row(align=True)
         row.operator("unity_pipeline.connect", text="Refresh", icon="FILE_REFRESH")
@@ -147,6 +153,10 @@ class UNITY_PIPELINE_PT_scene(bpy.types.Panel):
         col.label(text=f"{s['branch']} · workbench {s['wb'][:8]} · revision {s['rev']}")
         if S.wb == s["wb"] and S.rev and S.rev != s["rev"]:
             layout.label(text=f"The workbench is now at revision {S.rev}.", icon="INFO")
+        if s.get("readonly"):
+            layout.label(text="A glTF preview from Pipeline: read-only.", icon="HIDE_OFF")
+            layout.operator("unity_pipeline.reopen", icon="FILE_REFRESH")
+            return
         layout.operator("unity_pipeline.push", text=f"Push to workbench {s['wb'][:8]} ({s['branch']})", icon="EXPORT")
         layout.operator("unity_pipeline.reopen", icon="FILE_REFRESH")
 
@@ -237,8 +247,95 @@ class UNITY_PIPELINE_PT_asset(bpy.types.Panel):
                 col.label(text=f"{size_text(info['size'])} · revision {S.rev}")
         if formats.can_open(path):
             layout.operator("unity_pipeline.open", icon="IMPORT").path = path
+        elif a is not None and a.get("guid"):
+            layout.operator("unity_pipeline.open_preview", icon="HIDE_OFF")
         else:
             layout.label(text=f"Blender can't open {formats.ext_of(path) or 'this'} files.", icon="INFO")
+        if a is None or not a.get("guid"):
+            return
+
+        icon = S.thumbs.get((S.wb, str(S.rev), a["guid"]))
+        if icon:
+            layout.template_icon(icon_value=icon, scale=8)
+        elif icon == 0:
+            layout.label(text="Pipeline has no image for it.")
+        else:
+            busy = any(j.label == f"Thumbnail {os.path.basename(path)}" for j in S.jobs.values())
+            layout.operator("unity_pipeline.thumbnail", icon="SORTTIME" if busy else "IMAGE_DATA",
+                            text="Making the thumbnail…" if busy else "Show thumbnail")
+
+        box = layout.box().column(align=True)
+        if S.refs is None:
+            box.label(text="References: couldn't read them.")
+        elif not S.refs:
+            box.label(text="Refers to no other asset.")
+        else:
+            box.label(text=f"Refers to {len(S.refs)} asset{'s' if len(S.refs) != 1 else ''}:")
+            for r in S.refs[:15]:
+                p = (r.get("path") or "").lstrip("/")
+                if p:
+                    row = box.row(align=True)
+                    row.alignment = "LEFT"
+                    row.operator("unity_pipeline.select", text=os.path.basename(p), emboss=False,
+                                 icon="FILE_3D" if formats.can_open(p) else "FILE").path = p
+                else:
+                    box.label(text=f"{r.get('guid', '')[:12]}… ({r.get('status') or 'missing'})", icon="ERROR")
+            if len(S.refs) > 15:
+                box.label(text=f"… and {len(S.refs) - 15} more")
+
+
+class UNITY_PIPELINE_PT_changes(bpy.types.Panel):
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Pipeline"
+    bl_label = "Changes"
+    bl_parent_id = "UNITY_PIPELINE_PT_main"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return S.connected and S.wb
+
+    def draw_header(self, context):
+        if S.problems:
+            self.layout.label(icon="ERROR")
+
+    def draw(self, context):
+        layout = self.layout
+        if S.problems:
+            rev, lines = S.problems
+            box = layout.box()
+            row = box.row()
+            row.label(text=f"Revision {rev} failed validation", icon="ERROR")
+            row.operator("unity_pipeline.dismiss_problems", text="", icon="X", emboss=False)
+            col = box.column(align=True)
+            for l in (lines or ["Pipeline gave no details: see Pipeline Explorer's Activity."])[:12]:
+                for i, part in enumerate(wrap(l, context)[:4]):
+                    col.label(text=part, icon="DOT" if i == 0 else "BLANK1")
+
+        row = layout.row()
+        row.label(text="Pending (what Publish sends)")
+        row.operator("unity_pipeline.refresh_changes", text="", icon="FILE_REFRESH", emboss=False)
+        col = layout.column(align=True)
+        if S.pending is None:
+            col.label(text="Reading…", icon="SORTTIME")
+        elif not S.pending:
+            col.label(text="None: the workbench matches git.")
+        else:
+            for ch in S.pending[:20]:
+                col.label(text=f"{ch.get('path', '')}", icon=CHANGE_ICON.get(ch.get("kind"), "DOT"))
+            if len(S.pending) > 20:
+                col.label(text=f"… and {len(S.pending) - 20} more")
+
+        layout.label(text="Recent revisions")
+        col = layout.column(align=True)
+        for r in (S.history or [])[:8]:
+            state = r.get("state") or "?"
+            msg = (r.get("message") or "").strip() or "(no message)"
+            icon = "CHECKMARK" if state == "validated" else "ERROR" if state == "failed" else "SORTTIME" if state in ("pending", "validating") else "BLANK1"
+            col.label(text=f"{r.get('revision')} · {state} · {msg[:40]}", icon=icon)
+        if S.history == []:
+            col.label(text="None yet.")
 
 
 class UNITY_PIPELINE_Preferences(bpy.types.AddonPreferences):
@@ -259,7 +356,7 @@ class UNITY_PIPELINE_Preferences(bpy.types.AddonPreferences):
 
 
 classes = (UNITY_PIPELINE_MT_branches, UNITY_PIPELINE_MT_workbenches, UNITY_PIPELINE_PT_main, UNITY_PIPELINE_PT_scene,
-           UNITY_PIPELINE_PT_tree, UNITY_PIPELINE_PT_asset, UNITY_PIPELINE_Preferences)
+           UNITY_PIPELINE_PT_tree, UNITY_PIPELINE_PT_asset, UNITY_PIPELINE_PT_changes, UNITY_PIPELINE_Preferences)
 
 
 def register_props():

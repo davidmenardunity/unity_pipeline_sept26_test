@@ -34,6 +34,12 @@ class State:
         self.loading = set()
         self.selected = None      # a file path
         self.selected_info = None
+        self.vcs = []             # [{id, name}]: git connections a new workbench can use
+        self.pending = None       # the picked workbench's pending changes (what a publish sends); None: not read
+        self.history = None       # its revisions, newest first; None: not read
+        self.problems = None      # (revision, [lines]) after a push that failed validation
+        self.refs = None          # the selected asset's references; None: not read
+        self.thumbs = {}          # (wb, rev, guid) → preview icon id, or 0 when the asset has no image
         self.jobs = {}            # id → Job
         self.last = None          # (level, text, at) of the last finished job
 
@@ -53,6 +59,9 @@ class State:
               if w.get("gitBranch") == branch or (not w.get("gitBranch") and branch in (w.get("gitBranchCandidates") or []))]
         on.sort(key=lambda w: w.get("createdAt") or "", reverse=True)
         return sorted(on, key=self.behind)
+
+    def current(self):
+        return next((w for w in self.workbenches if w["workbenchId"] == self.wb), None)
 
     def workbenches_unknown(self):
         """Workbenches whose git branch can't be told (made elsewhere, from an older commit)."""

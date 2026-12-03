@@ -1,4 +1,5 @@
-"""Operators: connect, pick a branch and workbench, browse the tree, open an asset, push it back."""
+"""Operators: connect; pick, create, update and delete workbenches; browse the tree; open an asset (or a read-only
+glTF preview of one Blender can't open); push it back; publish to git."""
 
 import json
 import os
@@ -7,7 +8,8 @@ import time
 import webbrowser
 
 import bpy
-from bpy.props import BoolProperty, StringProperty
+import bpy.utils.previews
+from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from . import client, formats
 from .state import S, SESSION_KEY, api, prefs, redraw, run, say
@@ -25,11 +27,16 @@ def connect():
         if cfg.get("missing"):
             raise client.PipelineError("Pick an org and project in Pipeline Explorer first, then connect again.")
         job.step = "listing branches and workbenches"
-        return cfg, c.branches(), c.workbenches()
+        branches, wbs = c.branches(), c.workbenches()
+        try:
+            vcs = c.vcs_connections()
+        except client.PipelineError:
+            vcs = []   # only offered when making a workbench
+        return cfg, branches, wbs, vcs
 
     def done(result):
-        cfg, (branches, heads), workbenches = result
-        S.config, S.branches, S.heads, S.workbenches = cfg, branches, heads, workbenches
+        cfg, (branches, heads), workbenches, vcs = result
+        S.config, S.branches, S.heads, S.workbenches, S.vcs = cfg, branches, heads, workbenches, vcs
         branch = S.branch if S.branch in branches else cfg.get("branch")
         say("OK", f"Connected to project {cfg.get('projectId', '')[:8]} in org {cfg.get('organizationId')}")
         pick_branch(branch)
@@ -58,23 +65,25 @@ def pick_workbench(wb):
     S.tree.clear()
     S.expanded = {"Assets"}
     S.loading.clear()
-    S.selected = S.selected_info = None
+    S.selected = S.selected_info = S.refs = None
+    S.pending = S.history = S.problems = None
     if not wb:
-        S.wb_status = f"No workbench on {S.branch}. Create one in Pipeline Explorer."
+        S.wb_status = f"No workbench on {S.branch}. Make one with New."
         redraw()
         return
     S.wb_status = "checking…"
 
     def work(job):
         c = api()
-        deadline = time.time() + 20 * 60
+        # A new workbench takes 10 minutes or more to start and import the project.
+        deadline = time.time() + 45 * 60
         while True:
             rev, where = c.readiness(wb)
             if rev:
                 return rev
-            job.step = where   # e.g. settling, validation running
+            job.step = where   # e.g. starting, settling, validation running
             if time.time() > deadline:
-                raise client.PipelineError(f"The workbench isn't ready after 20 minutes ({where}).")
+                raise client.PipelineError(f"The workbench isn't ready after 45 minutes ({where}).")
             time.sleep(5)
 
     def done(rev):
@@ -84,6 +93,7 @@ def pick_workbench(wb):
         S.wb_status = f"ready at revision {rev}"
         S.tree[""] = [(root, True) for root in ("Assets", "Packages", "ProjectSettings")]
         load_folder("Assets")
+        load_changes()
 
     def failed(e):
         if S.wb == wb:
@@ -91,6 +101,37 @@ def pick_workbench(wb):
         say("ERROR", f"Workbench {wb[:8]}: {e}")
 
     run(f"Open workbench {wb[:8]}", work, done, failed)
+
+
+def load_changes():
+    """The picked workbench's pending changes and recent revisions (the Changes panel and the Publish dialog)."""
+    wb = S.wb
+    if not wb:
+        return
+
+    def work(job):
+        c = api()
+        return c.pending_changes(wb), c.revisions(wb, 10)
+
+    def done(result):
+        if S.wb == wb:
+            S.pending, S.history = result[0], result[1].get("revisions") or []
+
+    run(f"Changes on {wb[:8]}", work, done, lambda e: say("ERROR", f"Couldn't read workbench {wb[:8]}'s changes: {e}"))
+
+
+def reload_workbenches(then=None):
+    """List the workbenches again (after one is made, updated or deleted), then call then()."""
+    def work(job):
+        c = api()
+        return c.branches(), c.workbenches()
+
+    def done(result):
+        (S.branches, S.heads), S.workbenches = result
+        if then:
+            then()
+
+    run("List workbenches", work, done)
 
 
 def load_folder(folder):
@@ -198,13 +239,25 @@ class UNITY_PIPELINE_OT_select(bpy.types.Operator):
 
     def execute(self, context):
         path, wb, rev = self.path, S.wb, S.rev
-        S.selected, S.selected_info = path, None
+        S.selected, S.selected_info, S.refs = path, None, None
 
-        def done(info):
+        def work(job):
+            c = api()
+            info = c.asset(wb, rev, path)
+            refs = []
+            if info.get("guid"):
+                job.step = "reading its references"
+                try:
+                    refs = c.references(wb, info["guid"])
+                except client.PipelineError:
+                    refs = None   # shown as unknown; the asset itself still reads
+            return info, refs
+
+        def done(result):
             if S.selected == path:
-                S.selected_info = info
+                S.selected_info, S.refs = result
 
-        run(f"Read {os.path.basename(path)}", lambda job: api().asset(wb, rev, path), done,
+        run(f"Read {os.path.basename(path)}", work, done,
             lambda e: say("ERROR", f"Couldn't read {os.path.basename(path)}: {e}"))
         return {"FINISHED"}
 
@@ -316,7 +369,11 @@ class UNITY_PIPELINE_OT_reopen(bpy.types.Operator):
                                                      message="Your changes in this scene are discarded.", confirm_text="Reopen")
 
     def execute(self, context):
-        open_asset(session(context.scene)["path"], replace=context.scene.name)
+        s = session(context.scene)
+        if s.get("readonly"):
+            open_preview(s["path"], s["guid"], replace=context.scene.name)
+        else:
+            open_asset(s["path"], replace=context.scene.name)
         return {"FINISHED"}
 
 
@@ -325,6 +382,32 @@ class UNITY_PIPELINE_OT_reopen(bpy.types.Operator):
 
 class Conflict(client.PipelineError):
     pass
+
+
+class ValidationFailed(client.PipelineError):
+    """A pushed revision that didn't validate, with what Pipeline said went wrong."""
+
+    def __init__(self, revision, lines):
+        super().__init__(f"Revision {revision} failed validation in Pipeline"
+                         + (f": {lines[0]}" if lines else "") + (f" (+{len(lines) - 1} more in Changes)" if len(lines) > 1 else ""))
+        self.revision = revision
+        self.lines = lines
+
+
+def why_failed(c, wb, revision):
+    """The validation's diagnostics for a revision, else the revision's own error."""
+    try:
+        lines = client.describe_problems(c.validation(wb, revision) or {})
+    except client.PipelineError as e:
+        lines = [f"(couldn't read the validation: {e})"]
+    if not lines:
+        try:
+            r = next((r for r in c.revisions(wb, 10).get("revisions") or [] if str(r.get("revision")) == str(revision)), {})
+            if r.get("error"):
+                lines = client.describe_problems({"error": r["error"]})
+        except client.PipelineError:
+            pass
+    return lines
 
 
 class UNITY_PIPELINE_OT_push(bpy.types.Operator):
@@ -342,6 +425,9 @@ class UNITY_PIPELINE_OT_push(bpy.types.Operator):
         s = session(context.scene)
         if not s:
             cls.poll_message_set("This scene wasn't opened from Pipeline")
+            return False
+        if s.get("readonly"):
+            cls.poll_message_set("This is a glTF preview of a Unity asset: it can't be pushed back")
             return False
         if any(j.label.startswith("Push") for j in S.jobs.values()):
             cls.poll_message_set("A push is already running")
@@ -401,7 +487,12 @@ class UNITY_PIPELINE_OT_push(bpy.types.Operator):
             deadline = time.time() + 20 * 60
             while True:
                 job.step = f"revision {revision} is validating (about a minute)"
-                settled, where = c.readiness(wb)
+                try:
+                    settled, where = c.readiness(wb)
+                except client.PipelineError as e:
+                    if "Validation failed" in str(e):
+                        raise ValidationFailed(revision, why_failed(c, wb, revision)) from None
+                    raise
                 if settled and client.newer_or_same(settled, revision):
                     break
                 if time.time() > deadline:
@@ -423,10 +514,22 @@ class UNITY_PIPELINE_OT_push(bpy.types.Operator):
                 S.wb_status = f"ready at revision {settled}"
                 refresh_tree()
             say("OK", f"Pushed {name} to workbench {s['wb'][:8]} ({s['branch']}): revision {settled}")
+            if S.wb == s["wb"]:
+                S.problems = None
+                load_changes()
 
-        run(f"Push {name}", work, done, lambda e: say("ERROR", f"Push {name}: {e}"))
+        def failed(e):
+            if isinstance(e, ValidationFailed) and S.wb == s["wb"]:
+                S.problems = (e.revision, e.lines)
+                load_changes()
+            say("ERROR", f"Push {name}: {e}")
+
+        run(f"Push {name}", work, done, failed)
         self.report({"INFO"}, f"Pushing {name} to workbench {s['wb'][:8]} ({s['branch']})…")
         return {"FINISHED"}
+
+
+CHANGE_ICON = {"added": "ADD", "modified": "GREASEPENCIL", "removed": "REMOVE"}
 
 
 class UNITY_PIPELINE_OT_publish(bpy.types.Operator):
@@ -456,6 +559,7 @@ class UNITY_PIPELINE_OT_publish(bpy.types.Operator):
             self.report({"ERROR"}, f"Can't tell which git branch workbench {S.wb[:8]} was made from, so it isn't published from here")
             return {"CANCELLED"}
         self.message = f"Publish from Pipeline workbench {S.wb[:8]}"
+        load_changes()   # the dialog lists them; they come in while it's open
         return context.window_manager.invoke_props_dialog(self, width=480, title=f"Publish workbench {S.wb[:8]} to {self.branch()}?",
                                                           confirm_text="Publish")
 
@@ -465,6 +569,18 @@ class UNITY_PIPELINE_OT_publish(bpy.types.Operator):
         col.label(text="Pipeline pushes with its own git token, not your git identity.")
         col.label(text="If it can't push to the branch, the commit lands on a draft branch.")
         col.label(text="It can take a few minutes.")
+        col.separator()
+        if S.pending is None:
+            col.label(text="Reading the pending changes…", icon="SORTTIME")
+        elif not S.pending:
+            col.label(text="No pending changes: nothing to publish.", icon="INFO")
+        else:
+            col.label(text=f"{len(S.pending)} pending change{'s' if len(S.pending) != 1 else ''}:")
+            box = col.box().column(align=True)
+            for ch in S.pending[:12]:
+                box.label(text=f"{ch.get('kind', '?')}  {ch.get('path', '')}", icon=CHANGE_ICON.get(ch.get("kind"), "DOT"))
+            if len(S.pending) > 12:
+                box.label(text=f"… and {len(S.pending) - 12} more")
         col.separator()
         col.prop(self, "message")
 
@@ -486,6 +602,8 @@ class UNITY_PIPELINE_OT_publish(bpy.types.Operator):
                 say("OK", f"Published revision {r.get('publishedRevision') or '?'}: {branch} is now at {after[:7]} (was {(before or '?')[:7]})")
             else:
                 say("INFO", f"Published, but {branch} didn't move (still {(before or '?')[:7]}): nothing new to publish?")
+            if S.wb == wb:
+                load_changes()
 
         def failed(e):
             text = str(e)
@@ -499,8 +617,336 @@ class UNITY_PIPELINE_OT_publish(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# ── making, updating and deleting workbenches ───────────────────────────────
+
+
+def repository():
+    """The git repository the project's workbenches track (None: Pipeline Explorer's configured one)."""
+    return next((w["upstreamRepository"] for w in S.workbenches if w.get("upstreamRepository")), None)
+
+
+def _norm(url):
+    return (url or "").lower().removesuffix("/").removesuffix(".git")
+
+
+_vcs_items = []   # Blender needs the enum's strings kept alive
+
+
+def vcs_items(self, context):
+    _vcs_items[:] = [("NONE", "None (can't publish to git)", "The workbench can't push back to git without a VCS connection")]
+    for c in S.vcs:
+        cid = c.get("id") or ""
+        label = f"{c.get('name') or cid[:8]} ({c.get('gitProvider') or c.get('type') or 'git'})"
+        _vcs_items.append((cid, label, f"{c.get('url') or ''} · {cid}"))
+    return _vcs_items
+
+
+class UNITY_PIPELINE_OT_new_workbench(bpy.types.Operator):
+    bl_idname = "unity_pipeline.new_workbench"
+    bl_label = "New workbench"
+    bl_description = ("Make a workbench from the branch's latest commit. It starts the project service if needed, then "
+                      "imports and validates the project (10 minutes or more the first time)")
+
+    name: StringProperty(name="Name", description="Empty: Pipeline names it wb-{id}")
+    vcs: EnumProperty(name="VCS connection", items=vcs_items,
+                      description="The git connection Publish to git pushes with. Without one the workbench can't publish")
+
+    @classmethod
+    def poll(cls, context):
+        if not (S.connected and S.branch):
+            cls.poll_message_set("Connect and pick a branch first")
+            return False
+        if any(j.label.startswith("New workbench") for j in S.jobs.values()):
+            cls.poll_message_set("A workbench is already being made")
+            return False
+        return True
+
+    def invoke(self, context, event):
+        self.name = f"{S.branch}-{time.strftime('%b-%d').lower()}-blender"
+        repo = _norm(repository())
+        match = next((c for c in S.vcs if repo and _norm(c.get("url")) == repo), None)
+        if match:
+            self.vcs = match["id"]
+        return context.window_manager.invoke_props_dialog(self, width=460, title=f"New workbench on {S.branch}",
+                                                          confirm_text="Create")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text=f"Starts from {S.branch}'s latest commit ({(S.heads.get(S.branch) or '?')[:7]}).")
+        col.label(text="It doesn't follow later pushes: use Update from git for those.")
+        col.separator()
+        col.prop(self, "name")
+        col.prop(self, "vcs")
+        if not S.vcs:
+            col.label(text="The project has no VCS connection: the workbench won't publish.", icon="INFO")
+
+    def execute(self, context):
+        branch, name = S.branch, self.name.strip() or None
+        vcs = None if self.vcs == "NONE" else self.vcs
+        repo, known = repository(), {w["workbenchId"] for w in S.workbenches}
+
+        def work(job):
+            c = api()
+            job.step = "checking the project service"
+            svc = c.service(branch)
+            if not svc.get("isReady"):
+                c.start_service(branch)
+                deadline = time.time() + 15 * 60
+                while not svc.get("isReady"):
+                    if time.time() > deadline:
+                        raise client.PipelineError(f"The project service didn't start in 15 minutes ({svc.get('summary')}).")
+                    job.step = f"starting the project service: {svc.get('summary') or svc.get('status')}"
+                    time.sleep(5)
+                    svc = c.service(branch)
+            job.step = "creating it"
+            return c.create_workbench(branch, name, vcs, repo)
+
+        def done(w):
+            wb = w["workbenchId"]
+            if wb in known:
+                say("ERROR", f"Pipeline handed back the existing workbench {wb[:8]} instead of making a new one. "
+                             "Delete it, then try again.")
+                return
+            S.workbenches.append(w)
+            if S.branch == branch:
+                picks = remembered()
+                picks[branch] = wb
+                prefs().picked = json.dumps(picks)
+                pick_workbench(wb)
+            say("OK", f"Made workbench {name or wb[:8]} on {branch} from {(w.get('upstreamRevision') or '?')[:7]}. "
+                      "It's importing the project now.")
+
+        run(f"New workbench on {branch}", work, done, lambda e: say("ERROR", f"New workbench on {branch}: {e}"))
+        return {"FINISHED"}
+
+
+def workbench_free(cls):
+    if not S.wb:
+        cls.poll_message_set("Pick a workbench first")
+        return False
+    if any(j.label.split(" ")[0] in ("Push", "Publish", "Update", "Delete") for j in S.jobs.values()):
+        cls.poll_message_set("Wait for the running push, publish, update or delete")
+        return False
+    return True
+
+
+class UNITY_PIPELINE_OT_sync(bpy.types.Operator):
+    bl_idname = "unity_pipeline.sync"
+    bl_label = "Update from git"
+    bl_description = "Bring the branch's latest commit into this workbench. It validates again after (a few minutes)"
+
+    @classmethod
+    def poll(cls, context):
+        return workbench_free(cls)
+
+    def invoke(self, context, event):
+        w = S.current() or {}
+        branch = w.get("gitBranch") or S.branch
+        return context.window_manager.invoke_confirm(
+            self, event, title=f"Update workbench {S.wb[:8]} from {branch}?", confirm_text="Update",
+            message=f"It's at {(w.get('upstreamRevision') or '?')[:7]}; {branch} is at {(S.heads.get(branch) or '?')[:7]}.")
+
+    def execute(self, context):
+        wb = S.wb
+
+        def work(job):
+            job.step = "updating from git (can take minutes)"
+            return api().sync(wb)
+
+        def done(r):
+            before, after = (r.get("commitBefore") or "")[:7], (r.get("commitAfter") or "")[:7]
+            if after and after != before:
+                say("OK", f"Updated workbench {wb[:8]} from {r.get('gitBranch') or 'git'}: {before or '?'} → {after}. It validates again now.")
+            else:
+                say("INFO", f"Workbench {wb[:8]} is already at {r.get('gitBranch') or 'its branch'}'s latest commit ({after or before or '?'}).")
+            reload_workbenches(lambda: pick_workbench(wb) if S.wb == wb else None)
+
+        run(f"Update {wb[:8]} from git", work, done, lambda e: say("ERROR", f"Update {wb[:8]} from git: {e}"))
+        return {"FINISHED"}
+
+
+class UNITY_PIPELINE_OT_delete_workbench(bpy.types.Operator):
+    bl_idname = "unity_pipeline.delete_workbench"
+    bl_label = "Delete workbench"
+    bl_description = "Delete this workbench in Pipeline, with its revisions and any changes not published to git"
+
+    @classmethod
+    def poll(cls, context):
+        return workbench_free(cls)
+
+    def invoke(self, context, event):
+        n = len(S.pending or [])
+        lost = f" Its {n} pending change{'s' if n != 1 else ''} not published to git are lost." if n else ""
+        return context.window_manager.invoke_confirm(
+            self, event, title=f"Delete workbench {S.wb[:8]}?", confirm_text="Delete", icon="WARNING",
+            message=f"This can't be undone.{lost} Scenes opened from it stay, but can't be pushed.")
+
+    def execute(self, context):
+        wb = S.wb
+
+        def done(_):
+            S.workbenches = [w for w in S.workbenches if w["workbenchId"] != wb]
+            picks = {b: w for b, w in remembered().items() if w != wb}
+            prefs().picked = json.dumps(picks)
+            if S.wb == wb:
+                S.wb = None
+                pick_branch(S.branch)
+            say("OK", f"Deleted workbench {wb[:8]}.")
+
+        run(f"Delete {wb[:8]}", lambda job: api().delete_workbench(wb), done,
+            lambda e: say("ERROR", f"Delete workbench {wb[:8]}: {e}"))
+        return {"FINISHED"}
+
+
+class UNITY_PIPELINE_OT_refresh_changes(bpy.types.Operator):
+    bl_idname = "unity_pipeline.refresh_changes"
+    bl_label = "Refresh changes"
+    bl_description = "Read the workbench's pending changes and recent revisions again"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(S.wb)
+
+    def execute(self, context):
+        load_changes()
+        return {"FINISHED"}
+
+
+class UNITY_PIPELINE_OT_dismiss_problems(bpy.types.Operator):
+    bl_idname = "unity_pipeline.dismiss_problems"
+    bl_label = "Dismiss"
+    bl_description = "Hide the failed validation's diagnostics"
+
+    def execute(self, context):
+        S.problems = None
+        redraw()
+        return {"FINISHED"}
+
+
+# ── previews of assets Blender can't open ───────────────────────────────────
+
+
+def open_preview(path, guid, replace=None):
+    """Pipeline's glTF of the asset (a prefab, say), in a scene of its own. Read-only: it can't be pushed back."""
+    wb, rev, branch = S.wb, S.rev, S.branch
+    name = os.path.basename(path)
+
+    def work(job):
+        job.step = "Pipeline is making the glTF (minutes the first time)"
+        data = api().preview_3d(wb, guid)
+        file = client.cache_path(cache_root(), wb, rev, path) + ".preview.glb"
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "wb") as f:
+            f.write(data)
+        return file
+
+    def done(file):
+        win, override = ui_context()
+        scene = bpy.data.scenes.new(f"{name} (preview) · {branch}")
+        win.scene = scene
+        with bpy.context.temp_override(**override):
+            formats.import_file(file, ".glb")
+        scene[SESSION_KEY] = {"path": path, "wb": wb, "rev": str(rev), "branch": branch or "", "ext": ".glb",
+                              "guid": guid, "hash": "", "file": file, "readonly": True}
+        if replace and replace in bpy.data.scenes and bpy.data.scenes[replace] != scene:
+            bpy.data.scenes.remove(bpy.data.scenes[replace])
+        count = len(scene.objects)
+        say("OK", f"Opened a glTF preview of {name} (read-only) in scene “{scene.name}”: {count} object{'s' if count != 1 else ''}")
+
+    run(f"Preview {name}", work, done, lambda e: say("ERROR", f"Couldn't preview {name}: {e}"))
+
+
+class UNITY_PIPELINE_OT_open_preview(bpy.types.Operator):
+    bl_idname = "unity_pipeline.open_preview"
+    bl_label = "Open preview (glTF)"
+    bl_description = ("Open Pipeline's glTF of this asset (prefabs and other assets Blender can't open) in a scene of "
+                      "its own, to look at. Read-only: it can't be pushed back. The first time can take minutes")
+
+    @classmethod
+    def poll(cls, context):
+        a = S.selected_info
+        if not (S.wb and S.rev and a and a.get("guid")):
+            cls.poll_message_set("Pick an asset (with a GUID) first")
+            return False
+        if any(j.label == f"Preview {os.path.basename(S.selected)}" for j in S.jobs.values()):
+            cls.poll_message_set("Its preview is already being made")
+            return False
+        return True
+
+    def execute(self, context):
+        open_preview(S.selected, S.selected_info["guid"])
+        return {"FINISHED"}
+
+
+_thumbs = None   # bpy.utils.previews collection, made on first use
+
+
+def free_thumbs():
+    """On unregister: release the loaded thumbnails."""
+    global _thumbs
+    if _thumbs is not None:
+        bpy.utils.previews.remove(_thumbs)
+        _thumbs = None
+    S.thumbs.clear()
+
+
+class UNITY_PIPELINE_OT_thumbnail(bpy.types.Operator):
+    bl_idname = "unity_pipeline.thumbnail"
+    bl_label = "Show thumbnail"
+    bl_description = "Show Pipeline's image of this asset. Pipeline makes it on demand: the first time can take minutes"
+
+    @classmethod
+    def poll(cls, context):
+        a = S.selected_info
+        if not (S.wb and S.rev and a and a.get("guid")):
+            cls.poll_message_set("Pick an asset (with a GUID) first")
+            return False
+        if any(j.label.startswith("Thumbnail ") for j in S.jobs.values()):
+            cls.poll_message_set("A thumbnail is already being made")
+            return False
+        return True
+
+    def execute(self, context):
+        wb, rev, path, guid = S.wb, S.rev, S.selected, S.selected_info["guid"]
+        key = (wb, str(rev), guid)
+
+        def work(job):
+            c = api()
+            env = next((e.get("environmentId") for e in c.environments(wb)), None) or "webgl"
+            job.step = "Pipeline is making it (minutes the first time)"
+            data, ctype = c.thumbnail(wb, env, rev, guid)
+            if not data:
+                return None
+            ext = ".jpg" if "jpeg" in (ctype or "") else ".png"
+            file = client.cache_path(cache_root(), wb, rev, path) + ".thumb" + ext
+            os.makedirs(os.path.dirname(file), exist_ok=True)
+            with open(file, "wb") as f:
+                f.write(data)
+            return file
+
+        def done(file):
+            global _thumbs
+            if not file:
+                S.thumbs[key] = 0
+                say("INFO", f"Pipeline has no image for {os.path.basename(path)}.")
+                return
+            if _thumbs is None:
+                _thumbs = bpy.utils.previews.new()
+            name = "|".join(key)
+            icon = _thumbs[name] if name in _thumbs else _thumbs.load(name, file, "IMAGE")
+            _ = icon.icon_size[:]   # loads it now, not on first draw
+            S.thumbs[key] = icon.icon_id
+
+        run(f"Thumbnail {os.path.basename(path)}", work, done,
+            lambda e: say("ERROR", f"Thumbnail of {os.path.basename(path)}: {e}"))
+        return {"FINISHED"}
+
+
 classes = (
     UNITY_PIPELINE_OT_connect, UNITY_PIPELINE_OT_pick_branch, UNITY_PIPELINE_OT_pick_workbench,
     UNITY_PIPELINE_OT_open_explorer, UNITY_PIPELINE_OT_toggle, UNITY_PIPELINE_OT_select,
     UNITY_PIPELINE_OT_open, UNITY_PIPELINE_OT_reopen, UNITY_PIPELINE_OT_push, UNITY_PIPELINE_OT_publish,
+    UNITY_PIPELINE_OT_new_workbench, UNITY_PIPELINE_OT_sync, UNITY_PIPELINE_OT_delete_workbench,
+    UNITY_PIPELINE_OT_refresh_changes, UNITY_PIPELINE_OT_dismiss_problems, UNITY_PIPELINE_OT_open_preview,
+    UNITY_PIPELINE_OT_thumbnail,
 )

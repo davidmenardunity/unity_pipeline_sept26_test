@@ -20,6 +20,7 @@ def register():
 
 def unregister():
     state.stop_all()
+    ops.free_thumbs()
     ui.unregister_props()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
