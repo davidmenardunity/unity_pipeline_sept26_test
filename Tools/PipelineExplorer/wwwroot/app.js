@@ -1591,8 +1591,8 @@ function wireConfig() {
   $("newWorkbench").addEventListener("click", newWorkbench);
   $("deleteWorkbench").addEventListener("click", deleteWorkbench);
   $("pushLocal").addEventListener("click", () => pushWithLocalGit());
-  $("publishWorkbench").addEventListener("click", publishWorkbench);
-  $("updateWorkbench").addEventListener("click", updateWorkbench);
+  $("publishWorkbench").addEventListener("click", () => publishWorkbench());
+  $("updateWorkbench").addEventListener("click", () => updateWorkbench());
   App.on("revision", renderUpdateButton);
   App.on("workbenches", renderUpdateButton);
   App.on("branches", renderUpdateButton);
