@@ -12,7 +12,10 @@ using Pipeline.Client;
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(builder.Configuration["urls"] ?? "http://127.0.0.1:5280");
 builder.Services.AddSingleton<Pipelines>();
-builder.Services.AddDataProtection().SetApplicationName("PipelineExplorer");
+// The keys that encrypt the saved sign-in live with it (see Pipelines.StateDir), protected by Windows for this user.
+builder.Services.AddDataProtection().SetApplicationName("PipelineExplorer")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(Pipelines.StateDir, "keys")))
+    .ProtectKeysWithDpapi();
 // Dropped files go through this server: allow assets bigger than the 30 MB default.
 const long MaxUpload = 512L * 1024 * 1024;
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = MaxUpload);
@@ -135,6 +138,20 @@ api.MapPost("/service-account", (Pipelines p, ServiceAccountKey body) =>
     return Results.Ok(p.Describe());
 });
 
+// Diagnostics for a service account: exchanges its key now and shows what was asked and the claims of the token
+// it got (never the token or the key), to tell whether the exchange gave a project token.
+api.MapGet("/service-account/exchange", async (Pipelines p, CancellationToken ct) =>
+{
+    var c = p.Default;
+    if (!c.IsServiceAccount) return Results.BadRequest(new { error = "not signed in with a service account" });
+    try
+    {
+        var x = await c.ExchangeNowAsync(ct);
+        return x is { } e ? Results.Ok(new { url = e.Url, claims = e.Claims }) : Results.Ok(new { url = (string?)null });
+    }
+    catch (PipelineApiException e) { return Results.Json(new { error = e.Message, status = e.Status, requestId = e.RequestId }, statusCode: 502); }
+});
+
 // Forget the pasted token and go back to the one in the config file, if any.
 api.MapDelete("/token", (Pipelines p) =>
 {
@@ -216,11 +233,11 @@ api.MapGet("/branches", async (Pipelines p, CancellationToken ct) =>
     IReadOnlyList<Workbench> workbenches = [];
     try { workbenches = await c.ListWorkbenchesAsync(ct); }
     catch (PipelineApiException) { /* the branch list is still useful without them */ }
-    foreach (var wb in workbenches)
+    foreach (var wb in workbenches.Where(w => Pipelines.KindOf(w) == "git"))
         if (p.GitBranchOf(wb.WorkbenchId) is { Length: > 0 } b) known.Add(b);
 
     // The repo this project's workbenches track; GIT_REPO_URL if there are none yet.
-    var repo = workbenches.OrderByDescending(w => w.CreatedAt).Select(w => w.UpstreamRepository)
+    var repo = workbenches.Where(w => Pipelines.KindOf(w) == "git").OrderByDescending(w => w.CreatedAt).Select(w => w.UpstreamRepository)
         .FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? c.Config.RepositoryUrl;
     string? gitError = null;
     IReadOnlyDictionary<string, string> heads = new Dictionary<string, string>();
@@ -233,8 +250,34 @@ api.MapGet("/branches", async (Pipelines p, CancellationToken ct) =>
         }
         catch (Exception e) when (e is not OperationCanceledException) { gitError = e.Message; }
     }
-    // heads: each branch's latest commit, so the page can tell a workbench made from an older one.
-    return new { branches = known, heads, repository = repo, gitError };
+    // Every other version control this project's workbenches come from (Unity Version Control…): one source per
+    // repository, with its branches and their heads, and the VCS connection its newest workbench uses, so the page
+    // can list those branches next to git's (Compare) and create a workbench on one.
+    var others = await Task.WhenAll(workbenches.Where(w => Pipelines.KindOf(w) != "git" && !string.IsNullOrEmpty(w.UpstreamRepository))
+        .GroupBy(w => (Kind: Pipelines.KindOf(w), Repo: w.UpstreamRepository!))
+        .Select(async g =>
+        {
+            var vcs = p.VersionControlFor(g.Key.Kind);
+            IReadOnlyDictionary<string, string> h = new Dictionary<string, string>();
+            string? error = null;
+            try { h = await p.HeadsAsync(g.Key.Kind, g.Key.Repo, ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { error = e.Message; }
+            var branches = new SortedSet<string>(h.Keys, StringComparer.Ordinal);
+            foreach (var w in g) if (p.BranchOf(w, h) is { Length: > 0 } b) branches.Add(b);
+            return new
+            {
+                kind = vcs.Kind, name = vcs.DisplayName, repository = (string?)g.Key.Repo, branches, heads = h, error,
+                vcsConnectionId = g.OrderByDescending(w => w.CreatedAt).Select(w => w.VcsConnectionId).FirstOrDefault(v => !string.IsNullOrEmpty(v)),
+            };
+        }));
+    var gitSource = new
+    {
+        kind = "git", name = p.VersionControlFor("git").DisplayName, repository = repo, branches = known, heads, error = gitError,
+        vcsConnectionId = (string?)null,
+    };
+    // heads: each branch's latest commit, so the page can tell a workbench made from an older one. sources: every
+    // version control's branches the same way, git first.
+    return new { branches = known, heads, repository = repo, gitError, sources = others.Prepend(gitSource) };
 });
 
 // Each workbench with gitBranch: the git branch it was made from. Pipeline no longer says (a workbench's
@@ -244,14 +287,16 @@ api.MapGet("/workbenches", async (Pipelines p, CancellationToken ct) =>
 {
     var c = p.Default;
     var list = await c.ListWorkbenchesAsync(ct);
-    var repo = list.Select(w => w.UpstreamRepository).FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? c.Config.RepositoryUrl;
-    IReadOnlyDictionary<string, string> heads = new Dictionary<string, string>();
-    if (repo is not null)
+    // Each version control's branch heads, read once per repository, in parallel: git ls-remote, cm find changeset…
+    (string Kind, string? Repo) Source(Workbench w) =>
+        (Pipelines.KindOf(w), w.UpstreamRepository ?? (Pipelines.KindOf(w) == "git" ? c.Config.RepositoryUrl : null));
+    var read = await Task.WhenAll(list.Select(Source).Where(s => s.Repo is { Length: > 0 }).Distinct().Select(async s =>
     {
-        try { heads = await p.HeadsAsync(repo, ct); }
-        catch (Exception e) when (e is not OperationCanceledException) { /* known branches still come through */ }
-    }
-    return list.Select(w => p.WithGitBranch(w, heads));
+        try { return (s, Heads: (IReadOnlyDictionary<string, string>?)await p.HeadsAsync(s.Kind, s.Repo!, ct), Error: (string?)null); }
+        catch (Exception e) when (e is not OperationCanceledException) { return (s, Heads: (IReadOnlyDictionary<string, string>?)null, Error: (string?)e.Message); }
+    }));
+    var bySource = read.ToDictionary(r => r.s, r => (r.Heads, r.Error));
+    return list.Select(w => bySource.TryGetValue(Source(w), out var r) ? p.WithUpstream(w, r.Heads, r.Error) : p.WithUpstream(w, null, null));
 });
 
 api.MapPost("/workbenches", async (Pipelines p, NewWorkbench body, CancellationToken ct) =>
@@ -269,10 +314,16 @@ api.MapPost("/workbenches", async (Pipelines p, NewWorkbench body, CancellationT
     if (name is not null) p.RememberGitBranch(Pipelines.PendingKey(name), branch);
     if (body.VcsConnectionId is { Length: > 0 } vcs && !Guid.TryParse(vcs.Trim(), out _))
         return Results.BadRequest(new { error = "a VCS connection id is a UUID" });
+    var type = (body.Type ?? "git").Trim().ToLowerInvariant();
+    if (type is not ("git" or "uvcs")) return Results.BadRequest(new { error = "type is git or uvcs" });
+    // Unity Version Control: the repository's name (Game/Game), not a spec with its server.
+    if (type == "uvcs" && repo.Contains('@')) repo = repo[..repo.IndexOf('@')];
+    if (type == "git" && PipelineClient.ParseUvcs(repo) is not null)
+        return Results.BadRequest(new { error = $"{repo} is a Unity Version Control repository: create the workbench with type uvcs" });
     var created = await c.CreateWorkbenchAsync(repo, branch, name, CancellationToken.None, body.VcsConnectionId,
-        body.ProjectDirectory, body.EditorVersion);
+        body.ProjectDirectory, body.EditorVersion, type);
     p.RememberGitBranch(created.WorkbenchId, branch);
-    return Results.Ok(p.WithGitBranch(created, new Dictionary<string, string>()));
+    return Results.Ok(p.WithUpstream(created, null, null));
 });
 
 api.MapDelete("/workbenches/{wb}", async (Pipelines p, string wb, CancellationToken ct) =>
@@ -406,20 +457,26 @@ rev.MapDataModel((c, wb, given, ct) => WorkbenchBranchAsync(c, wb, given, ct));
 api.MapCoAuthoring((c, wb, given, ct) => WorkbenchBranchAsync(c, wb, given, ct),
     Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", "..")));
 
-// Publish the workbench's changes to the git branch it was made from (POST …/publishes). Reads that branch's
-// latest commit before and after, so the page can say what landed. Pushes under Pipeline's git token.
+// The same, pushed with this machine's git when Pipeline's publish can't run (LocalGitPush.cs).
+api.MapLocalGitPush(Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", "..")),
+    wb => app.Services.GetRequiredService<Pipelines>().GitBranchOf(wb));
+
+// Publish the workbench's changes to the branch it was made from (POST …/publishes), in whichever version control
+// it comes from. Reads that branch's head before and after, so the page can say what landed.
 api.MapPost("/workbenches/{wb}/publish", async (Pipelines p, string wb, PublishRequest body, CancellationToken ct) =>
 {
     var c = p.Default;
     var workbench = await c.GetWorkbenchAsync(wb, ct);
-    var repo = workbench.UpstreamRepository ?? c.Config.RepositoryUrl;
-    var branch = p.GitBranchOf(wb);
-    string? Head(IReadOnlyDictionary<string, string> heads) => branch is not null && heads.TryGetValue(branch, out var h) ? h : null;
+    var kind = Pipelines.KindOf(workbench);
+    var repo = workbench.UpstreamRepository ?? (kind == "git" ? c.Config.RepositoryUrl : null);
     IReadOnlyDictionary<string, string> before = new Dictionary<string, string>();
-    if (repo is not null) try { before = await p.HeadsAsync(repo, ct, fresh: true); } catch (InvalidOperationException) { }
-    var result = await c.PublishAsync(wb, string.IsNullOrWhiteSpace(body.Message) ? null : body.Message.Trim(), null, ct);
+    if (repo is not null) try { before = await p.HeadsAsync(kind, repo, ct, fresh: true); } catch (InvalidOperationException) { }
+    var branch = p.BranchOf(workbench, before);
+    string? Head(IReadOnlyDictionary<string, string> heads) => branch is not null && heads.TryGetValue(branch, out var h) ? h : null;
+    var result = await c.PublishAsync(wb, string.IsNullOrWhiteSpace(body.Message) ? null : body.Message.Trim(), null, ct,
+        string.IsNullOrWhiteSpace(body.BranchName) ? null : body.BranchName.Trim());
     IReadOnlyDictionary<string, string> after = before;
-    if (repo is not null) try { after = await p.HeadsAsync(repo, ct, fresh: true); } catch (InvalidOperationException) { }
+    if (repo is not null) try { after = await p.HeadsAsync(kind, repo, ct, fresh: true); } catch (InvalidOperationException) { }
     // A new branch on the remote after a drafted publish is most likely the draft.
     var newBranches = after.Keys.Except(before.Keys).ToList();
     // The workbench revision that was published; empty when there was nothing new to publish.
@@ -432,27 +489,33 @@ api.MapPost("/workbenches/{wb}/publish", async (Pipelines p, string wb, PublishR
     catch (System.Text.Json.JsonException) { }
     return Results.Ok(new
     {
-        result.Outcome, result.Status, response = result.Body, gitBranch = branch, publishedRevision = published,
+        result.Outcome, result.Status, response = result.Body, branch, publishedRevision = published,
         headBefore = Head(before), headAfter = Head(after), newBranches,
         upstreamRevision = workbench.UpstreamRevision,
+        upstream = VersionControls.Describe(p.VersionControlFor(workbench), branch, workbench.UpstreamRevision, after),
     });
 });
 
-// Bring the workbench up to date with its git branch (PATCH …/workbenches/{wb} {type: "sync"}). Says which commit
-// it was made from before and after, and where the branch is, so the page can tell whether anything came in.
-api.MapPost("/workbenches/{wb}/sync", async (Pipelines p, string wb, CancellationToken ct) =>
+// Bring the workbench up to date with its branch (POST …/pulls), in whichever version control it comes from: fetch
+// the branch's new changes and merge them in. onConflict (keepUpstream, keepWorkbench) settles a pull_conflict.
+// Says which revision it was at before and after, and where the branch is, so the page can tell what came in.
+api.MapPost("/workbenches/{wb}/sync", async (Pipelines p, string wb, HttpRequest http, CancellationToken ct) =>
 {
     var c = p.Default;
+    SyncRequest? request = null;
+    if (http.ContentLength is > 0)
+        try { request = await http.ReadFromJsonAsync<SyncRequest>(ct); }
+        catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "the body is JSON with onConflict: keepUpstream or keepWorkbench" }); }
+    var onConflict = request?.OnConflict is { Length: > 0 } oc ? oc.Trim() : null;
+    if (onConflict is not (null or "keepUpstream" or "keepWorkbench"))
+        return Results.BadRequest(new { error = "onConflict is keepUpstream or keepWorkbench" });
     var before = await c.GetWorkbenchAsync(wb, ct);
-    var (status, body) = await c.SyncWorkbenchAsync(wb, null, ct);
+    var (status, body) = await c.SyncWorkbenchAsync(wb, null, ct, onConflict);
     var after = await c.GetWorkbenchAsync(wb, ct);
-    var branch = p.GitBranchOf(wb);
-    string? head = null;
-    if (branch is not null && (after.UpstreamRepository ?? c.Config.RepositoryUrl) is { } repo)
-        try { head = (await p.HeadsAsync(repo, ct, fresh: true)).GetValueOrDefault(branch); } catch (InvalidOperationException) { }
+    var upstream = await p.UpstreamAsync(after, ct, fresh: true);
     return Results.Ok(new
     {
-        status, response = body, gitBranch = branch, head,
+        status, response = body, branch = upstream.Branch, head = upstream.Head, upstream,
         commitBefore = before.UpstreamRevision, commitAfter = after.UpstreamRevision,
         validation = after.Validation?.Status,
     });
@@ -536,14 +599,20 @@ api.MapGet("/vcs-connections", async (Pipelines p, CancellationToken ct) =>
 // and never stored or logged here. A service account can't create one (401).
 api.MapPost("/vcs-connections", async (Pipelines p, NewVcsConnection body, CancellationToken ct) =>
 {
-    if (string.IsNullOrWhiteSpace(body.Url)) return Results.BadRequest(new { error = "a connection needs the repository URL" });
+    if (string.IsNullOrWhiteSpace(body.Url)) return Results.BadRequest(new { error = "a connection needs the repository: a git URL or a Unity Version Control repository" });
     if (string.IsNullOrWhiteSpace(body.Token))
         return Results.BadRequest(new { error = "a connection needs a token that can read (and, to publish, push to) the repository" });
-    if (!Uri.TryCreate(body.Url.Trim(), UriKind.Absolute, out _))
-        return Results.BadRequest(new { error = "give the repository's https URL" });
+    var uvcs = PipelineClient.ParseUvcs(body.Url);
+    if (uvcs is null && !Uri.TryCreate(body.Url.Trim(), UriKind.Absolute, out _))
+        return Results.BadRequest(new { error = "give the git repository's https URL, or a Unity Version Control repository: repo@org@cloud, or repo@host:port for a server" });
+    if (uvcs is { Cloud: false } && string.IsNullOrWhiteSpace(body.User))
+        return Results.BadRequest(new { error = "a Unity Version Control server needs the user the token or password belongs to" });
+    if (body.AuthType is { Length: > 0 } mode && mode is not ("SSOWorkingMode" or "UPWorkingMode" or "LDAPWorkingMode"))
+        return Results.BadRequest(new { error = "the sign-in mode is SSOWorkingMode, UPWorkingMode or LDAPWorkingMode" });
     try
     {
-        var json = await p.Default.CreateVcsConnectionAsync(body.Url.Trim(), body.Token.Trim(), ct);
+        var json = await p.Default.CreateVcsConnectionAsync(body.Url.Trim(), body.Token.Trim(), uvcs is null ? null : body.User,
+            uvcs is null || string.IsNullOrEmpty(body.AuthType) ? null : body.AuthType, ct);
         return Results.Bytes(json, "application/json");
     }
     catch (PipelineApiException e)
@@ -669,8 +738,8 @@ static IResult Bytes(byte[] bytes, string fileName)
     return Results.File(bytes, "application/octet-stream", fileName);
 }
 
-record NewVcsConnection(string? Name, string? Url, string? User, string? Token);
-record NewWorkbench(string Branch, string? Repository, string? Name, string? VcsConnectionId = null,
+record NewVcsConnection(string? Name, string? Url, string? User, string? Token, string? AuthType);
+record NewWorkbench(string Branch, string? Repository, string? Name, string? VcsConnectionId = null, string? Type = null,
     string? ProjectDirectory = null, string? EditorVersion = null);
 
 /// <summary>Content archives fetched for the player, by SHA-256: the last 16, for an hour.</summary>
@@ -692,7 +761,8 @@ sealed class ArchiveCache
 record ActivityItem(long Id, DateTimeOffset At, string Method, string Path, int Status, int Ms, string? RequestId,
     string? ErrorCode, string? ErrorDetail, bool IsPoll, string? Exchange, string? Curl, string? Op);
 record SaveRequest(List<SavedFile>? Files, string? Message, string? Branch);
-record PublishRequest(string? Message);
+record PublishRequest(string? Message, string? BranchName = null);
+record SyncRequest(string? OnConflict);
 record SavedFile(string Path, string? Text);
 
 /// <summary>The page operation the current request belongs to (its X-Op header), for grouping activity.</summary>
@@ -772,15 +842,39 @@ sealed class Pipelines
     readonly IDataProtector protector;
     readonly ILogger<Pipelines> log;
 
+    /// <summary>
+    /// Where this app keeps what it saves between runs: <c>UserSettings/PipelineExplorer</c> in the Unity project it lives in
+    /// (per user, never committed), else <c>%LOCALAPPDATA%\PipelineExplorer</c>. Not %LOCALAPPDATA% first: started from a
+    /// packaged or sandboxed host, writes there can land in a per-process copy the next run never reads, so a sign-in
+    /// was lost on every restart.
+    /// </summary>
+    public static readonly string StateDir = FindStateDir();
+
+    static string FindStateDir()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (Directory.Exists(Path.Combine(dir.FullName, "Assets")) && Directory.Exists(Path.Combine(dir.FullName, "ProjectSettings")))
+                return Path.Combine(dir.FullName, "UserSettings", "PipelineExplorer");
+        return LegacyStateDir;
+    }
+
+    static readonly string LegacyStateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PipelineExplorer");
+
+    /// <summary>A saved file's path; one saved by an older version under %LOCALAPPDATA% is read from there until it's saved again.</summary>
+    static string StatePath(string name, bool forReading = false)
+    {
+        var path = Path.Combine(StateDir, name);
+        if (forReading && !File.Exists(path) && Path.Combine(LegacyStateDir, name) is var legacy && File.Exists(legacy)) return legacy;
+        return path;
+    }
+
     // A pasted token is kept between runs, encrypted with ASP.NET Core data protection (its keys
-    // are protected by Windows for the current user), outside the repo.
-    static readonly string SavedTokenPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PipelineExplorer", "token.dat");
+    // are protected by Windows for the current user), outside version control.
+    static readonly string SavedTokenPath = StatePath("token.dat");
     // The git branch each workbench this app created was made from (Pipeline only says so when creating).
-    static readonly string GitBranchesPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PipelineExplorer", "workbench-branches.json");
+    static readonly string GitBranchesPath = StatePath("workbench-branches.json");
     Dictionary<string, string>? gitBranches;
-    (string Repo, DateTime At, IReadOnlyDictionary<string, string> Heads)? headsCache;
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string Kind, string Repo), (DateTime At, IReadOnlyDictionary<string, string> Heads)> headsCache = new();
 
     /// <summary>Where a workbench being created is noted, by name, until its id is known.</summary>
     public static string PendingKey(string name) => "name:" + name;
@@ -789,7 +883,7 @@ sealed class Pipelines
     {
         lock (GitBranchesPath)
         {
-            gitBranches ??= ReadJson<Dictionary<string, string>>(GitBranchesPath) ?? [];
+            gitBranches ??= ReadJson<Dictionary<string, string>>(StatePath("workbench-branches.json", forReading: true)) ?? [];
             return gitBranches.GetValueOrDefault(workbenchId);
         }
     }
@@ -798,7 +892,7 @@ sealed class Pipelines
     {
         lock (GitBranchesPath)
         {
-            gitBranches ??= ReadJson<Dictionary<string, string>>(GitBranchesPath) ?? [];
+            gitBranches ??= ReadJson<Dictionary<string, string>>(StatePath("workbench-branches.json", forReading: true)) ?? [];
             gitBranches[workbenchId] = branch;
             try
             {
@@ -822,35 +916,77 @@ sealed class Pipelines
         }
     }
 
-    /// <summary>Branch → latest commit (git ls-remote), cached for 20 s.</summary>
-    public async Task<IReadOnlyDictionary<string, string>> HeadsAsync(string repo, CancellationToken ct, bool fresh = false)
+    /// <summary>The workbench's type (git, uvcs); a workbench that doesn't say is git.</summary>
+    public static string KindOf(Workbench w) => w.Type is { Length: > 0 } t ? t.Trim().ToLowerInvariant() : "git";
+
+    /// <summary>The version control a workbench comes from. A Unity Version Control repository is on the organization's server.</summary>
+    public IVersionControl VersionControlFor(Workbench w) => VersionControlFor(KindOf(w));
+    public IVersionControl VersionControlFor(string kind) => VersionControls.For(kind, () => $"{config.OrganizationId}@cloud");
+
+    /// <summary>Branch → latest commit on the git remote: for the git branch list.</summary>
+    public Task<IReadOnlyDictionary<string, string>> HeadsAsync(string repo, CancellationToken ct, bool fresh = false) => HeadsAsync("git", repo, ct, fresh);
+
+    /// <summary>Branch → latest revision in the workbench's form, from <paramref name="kind"/>'s version control, cached for 20 s.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> HeadsAsync(string kind, string repo, CancellationToken ct, bool fresh = false)
     {
-        if (!fresh && headsCache is { } h && h.Repo == repo && DateTime.UtcNow - h.At < TimeSpan.FromSeconds(20)) return h.Heads;
-        var heads = await Git.RemoteBranchesAsync(repo, ct);
-        headsCache = (repo, DateTime.UtcNow, heads);
+        if (!fresh && headsCache.TryGetValue((kind, repo), out var h) && DateTime.UtcNow - h.At < TimeSpan.FromSeconds(20)) return h.Heads;
+        var heads = await VersionControlFor(kind).HeadsAsync(repo, ct);
+        headsCache[(kind, repo)] = (DateTime.UtcNow, heads);
         return heads;
     }
 
-    /// <summary>The workbench as JSON, plus gitBranch: the branch it was made from, or null when that can't be told.</summary>
-    public System.Text.Json.Nodes.JsonObject WithGitBranch(Workbench w, IReadOnlyDictionary<string, string> heads)
+    /// <summary>
+    /// The branch a workbench follows, the same rule for every kind: what 1.0 says (upstreamBranch), else what this
+    /// app noted when creating it, else the one branch whose head it's at.
+    /// </summary>
+    public string? BranchOf(Workbench w, IReadOnlyDictionary<string, string>? heads) =>
+        KnownBranchOf(w) ?? (heads?.Where(kv => string.Equals(kv.Value, w.UpstreamRevision, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList() is [var only] ? only : null);
+
+    string? KnownBranchOf(Workbench w)
     {
-        var node = System.Text.Json.JsonSerializer.SerializeToNode(w, System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
         // 1.0 names the branch a workbench was made from (upstreamBranch); else what this app noted.
         var known = w.UpstreamBranch is { Length: > 0 } upstream ? upstream : GitBranchOf(w.WorkbenchId);
         // Created from this app, but its answer was lost: the branch was noted under its name.
         if (known is null && w.Name is { Length: > 0 } name && GitBranchOf(PendingKey(name)) is { } pending)
             RememberGitBranch(w.WorkbenchId, known = pending);
-        var fromHead = heads.Where(kv => kv.Value == w.UpstreamRevision).Select(kv => kv.Key).ToList();
-        node["gitBranch"] = known ?? (fromHead.Count == 1 ? fromHead[0] : null);
+        return known;
+    }
+
+    /// <summary>Where a workbench stands against its branch, read now (or from the last 20 s).</summary>
+    public async Task<UpstreamState> UpstreamAsync(Workbench w, CancellationToken ct, bool fresh = false)
+    {
+        var vcs = VersionControlFor(w);
+        var repo = w.UpstreamRepository ?? (vcs.Kind == "git" ? config.RepositoryUrl : null);
+        IReadOnlyDictionary<string, string>? heads = null;
+        string? error = repo is null ? "the workbench doesn't say which repository it's from" : null;
+        if (repo is not null)
+            try { heads = await HeadsAsync(vcs.Kind, repo, ct, fresh); }
+            catch (InvalidOperationException e) { error = e.Message; }
+        return VersionControls.Describe(vcs, BranchOf(w, heads), w.UpstreamRevision, heads, error);
+    }
+
+    /// <summary>
+    /// The workbench as JSON, plus upstream (its branch, the branch's head, whether it's behind: the same for every
+    /// version control) and, for git, gitBranch: the git branch the page lists it under.
+    /// </summary>
+    public System.Text.Json.Nodes.JsonObject WithUpstream(Workbench w, IReadOnlyDictionary<string, string>? heads, string? error)
+    {
+        var node = System.Text.Json.JsonSerializer.SerializeToNode(w, System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
+        var known = KnownBranchOf(w);
+        var branch = BranchOf(w, heads);
+        node["upstream"] = System.Text.Json.JsonSerializer.SerializeToNode(
+            VersionControls.Describe(VersionControlFor(w), branch, w.UpstreamRevision, heads, error), System.Text.Json.JsonSerializerOptions.Web);
+        if (KindOf(w) != "git") return node;
+        node["gitBranch"] = branch;
         node["gitBranchKnown"] = known is not null;
         // Several branches at that commit: the page can say which, instead of guessing.
+        var fromHead = heads?.Where(kv => kv.Value == w.UpstreamRevision).Select(kv => kv.Key).ToList() ?? [];
         if (known is null && fromHead.Count > 1) node["gitBranchCandidates"] = new System.Text.Json.Nodes.JsonArray(fromHead.Select(b => (System.Text.Json.Nodes.JsonNode?)b).ToArray());
         return node;
     }
 
     // The last org/project picked in the page, so other clients (the Blender add-on) see it after a restart.
-    static readonly string SavedSelectionPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PipelineExplorer", "selection.json");
+    static readonly string SavedSelectionPath = StatePath("selection.json");
 
     public Pipelines(IWebHostEnvironment host, IDataProtectionProvider dataProtection, ILogger<Pipelines> log)
     {
@@ -862,13 +998,13 @@ sealed class Pipelines
         if (pastedToken is not null) config = config with { Token = pastedToken };
         collaborationToken = ReadSavedToken(SavedCollaborationTokenPath);
         config = config with { CollaborationToken = collaborationToken };
-        if (ReadSavedSelection() is { } saved && (string.IsNullOrEmpty(config.OrganizationId) || string.IsNullOrEmpty(config.ProjectId)))
+        // The org/project last picked in the page wins over the config file: .env only says where to start.
+        if (ReadSavedSelection() is { OrganizationId.Length: > 0, ProjectId.Length: > 0 } saved)
             config = config with { OrganizationId = saved.OrganizationId, ProjectId = saved.ProjectId };
     }
 
     string? collaborationToken;
-    static readonly string SavedCollaborationTokenPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PipelineExplorer", "collab-token.dat");
+    static readonly string SavedCollaborationTokenPath = StatePath("collab-token.dat");
 
     public void SetCollaborationToken(string? token)
     {
@@ -882,8 +1018,9 @@ sealed class Pipelines
     {
         try
         {
-            return File.Exists(SavedSelectionPath)
-                ? System.Text.Json.JsonSerializer.Deserialize<Selection>(File.ReadAllText(SavedSelectionPath)) : null;
+            var path = StatePath("selection.json", forReading: true);
+            return File.Exists(path)
+                ? System.Text.Json.JsonSerializer.Deserialize<Selection>(File.ReadAllText(path)) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
@@ -1079,33 +1216,6 @@ sealed class Pipelines
             collaborationToken = collaborationToken is null || config.Token.StartsWith("Basic ", StringComparison.Ordinal) ? null
                 : TokenInfo.Inspect(collaborationToken) is var c ? new { c.Kind, c.ExpiresAt, c.IsExpired, c.Issuer } : null,
         };
-    }
-}
-
-static class Git
-{
-    /// <summary>Branch name → latest commit on the remote. The repo is public, so this needs no credentials.</summary>
-    public static async Task<IReadOnlyDictionary<string, string>> RemoteBranchesAsync(string repository, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in (string[])["ls-remote", "--heads", repository]) psi.ArgumentList.Add(a);
-        psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("couldn't start git");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        var stdout = proc.StandardOutput.ReadToEndAsync(timeout.Token);
-        var stderr = proc.StandardError.ReadToEndAsync(timeout.Token);
-        try { await proc.WaitForExitAsync(timeout.Token); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            proc.Kill(true);
-            throw new InvalidOperationException("git ls-remote timed out");
-        }
-        if (proc.ExitCode != 0) throw new InvalidOperationException($"git ls-remote: {(await stderr).Trim()}");
-        return (await stdout).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Trim().Split('\t'))
-            .Where(parts => parts is [_, var r] && r.StartsWith("refs/heads/"))
-            .ToDictionary(parts => parts[1]["refs/heads/".Length..], parts => parts[0], StringComparer.Ordinal);
     }
 }
 

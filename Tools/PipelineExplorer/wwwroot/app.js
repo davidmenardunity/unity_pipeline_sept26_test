@@ -100,11 +100,19 @@ function ask({ title, message, value, placeholder, ok = "OK", danger = false, se
   });
 }
 
-// Like ask(), with several fields ({ id, label, value, placeholder, hint }). Resolves to { id: value } or null.
+// Like ask(), with several fields ({ id, label, value, placeholder, hint }, or { id, label, value, options:
+// [{ value, label, title? }], hint } for a dropdown). Resolves to { id: value } or null.
 function askFields({ title, message, fields, ok = "OK", error = null }) {
   return new Promise((resolve) => {
-    const inputs = fields.map((f) => h("input", { value: f.value ?? "", placeholder: f.placeholder ?? "", spellcheck: "false", "aria-label": f.label,
-      ...(f.secret ? { type: "password", autocomplete: "off" } : {}) }));
+    const inputs = fields.map((f) => {
+      if (f.options) {
+        const sel = h("select", { "aria-label": f.label }, f.options.map((o) => h("option", { value: o.value, title: o.title ?? null }, o.label)));
+        sel.value = f.value ?? f.options[0]?.value ?? "";
+        return sel;
+      }
+      return h("input", { value: f.value ?? "", placeholder: f.placeholder ?? "", spellcheck: "false", "aria-label": f.label,
+        ...(f.secret ? { type: "password", autocomplete: "off" } : {}) });
+    });
     const done = (v) => { overlay.remove(); resolve(v); };
     const okBtn = h("button", { class: "btn primary", onclick: () => done(Object.fromEntries(fields.map((f, i) => [f.id, inputs[i].value.trim()]))) }, ok);
     const overlay = h("div", { class: "overlay", onclick: (e) => e.target === overlay && done(null) },
@@ -116,7 +124,7 @@ function askFields({ title, message, fields, ok = "OK", error = null }) {
     overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") done(null); else if (e.key === "Enter") okBtn.click(); });
     document.body.append(overlay);
     inputs[0]?.focus();
-    inputs[0]?.select();
+    if (inputs[0] instanceof HTMLInputElement) inputs[0].select();
   });
 }
 
@@ -287,6 +295,9 @@ const Ops = (() => {
       this.state = "failed";
       this.ended = Date.now();
       this.error = typeof e === "string" ? e : describeError(e);
+      this.errorStatus = typeof e === "object" ? e?.status ?? null : null;
+      this.errorBody = typeof e === "object" ? e?.body ?? null : null;
+      this.errorStack = typeof e === "object" && !e?.body ? e?.stack ?? null : null;
       this.steps.forEach((s) => { if (s.state === "active") { s.state = "failed"; s.t1 = Date.now(); } });
       changed();
       return this;
@@ -446,30 +457,127 @@ async function loadOrg(org, prefer) {
     $("orgName").title = describeError(e);
     if (sa) $("orgName").textContent = "a service account can't list the org's projects: use Enter project ID…";
   }
-  const known = projects.some((p) => p.id === prefer);
-  put(sel,
-    prefer && known ? null : h("option", { value: "" }, projects.length ? "(pick a project)" : "(no projects)"),
-    prefer && !known ? h("option", { value: prefer }, `${short(prefer)}… (not in the list)`) : null,
-    projects.map((p) => h("option", { value: p.id, title: `${p.id}\ncreated ${new Date(p.createdAt).toLocaleString()}` }, `${p.name ?? "(unnamed)"} · ${short(p.id)}`)),
-    h("option", { value: "__enter" }, "Enter project ID…"));
-  sel.value = prefer ?? "";
+  App.orgProjects = projects;
+  renderProjectOptions(prefer ?? "");
   renderWhere();
 }
 
+// The project list lives in a hidden <select> (its value is the project in use); what you see is a combobox:
+// the field shows the project, and typing in it filters the list (name or id, every word, any order).
+function renderProjectOptions(picked) {
+  const sel = $("projectSel");
+  const projects = App.orgProjects ?? [];
+  const known = projects.some((p) => p.id === picked);
+  put(sel,
+    h("option", { value: "" }, projects.length ? "(pick a project)" : "(no projects)"),
+    picked && !known ? h("option", { value: picked }, `${short(picked)}… (not in the list)`) : null,
+    projects.map((p) => h("option", { value: p.id }, `${p.name ?? "(unnamed)"} · ${short(p.id)}`)),
+    h("option", { value: "__enter" }, "Enter project ID…"));
+  sel.value = picked;
+  ProjectCombo.close();
+}
+
+const ProjectCombo = {
+  active: 0, items: [],
+  input: () => $("projectSearch"), list: () => $("projectList"),
+  label() { const o = $("projectSel").selectedOptions[0]; return o && o.value && !o.value.startsWith("__") ? o.textContent : ""; },
+  isOpen() { return !this.list().hidden; },
+  open() {
+    const i = this.input();
+    if (!this.isOpen()) { i.value = ""; i.placeholder = this.label() || "Type to search projects"; }
+    this.list().hidden = false;
+    i.setAttribute("aria-expanded", "true");
+    this.filter();
+  },
+  close() {
+    const i = this.input();
+    this.list().hidden = true;
+    i.setAttribute("aria-expanded", "false");
+    i.value = this.label();
+    i.placeholder = (App.orgProjects ?? []).length ? "Pick or type to search projects" : "(no projects)";
+    i.title = $("projectSel").value && !$("projectSel").value.startsWith("__") ? $("projectSel").value : "";
+  },
+  filter() {
+    const words = this.input().value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const projects = App.orgProjects ?? [];
+    const hits = projects.filter((p) => words.every((w) => `${p.name ?? ""} ${p.id}`.toLowerCase().includes(w)));
+    const current = $("projectSel").value;
+    this.items = [...hits.map((p) => ({ id: p.id, name: p.name ?? "(unnamed)", sub: short(p.id), title: `${p.id}\ncreated ${new Date(p.createdAt).toLocaleString()}` })),
+      { id: "__enter", name: "Enter project ID…", sub: "" }];
+    const at = this.items.findIndex((x) => x.id === current);
+    this.active = words.length ? 0 : Math.max(0, at);
+    put(this.list(),
+      words.length ? h("div", { class: "combo-note" }, `${hits.length} of ${projects.length} projects`) : null,
+      this.items.map((x, n) => h("div", {
+        class: "combo-item" + (n === this.active ? " active" : "") + (x.id === current ? " current" : "") + (x.id === "__enter" ? " extra" : ""),
+        role: "option", "aria-selected": String(x.id === current), title: x.title ?? "",
+        onmousedown: (e) => { e.preventDefault(); this.pick(x.id); },
+      }, h("span", {}, x.name), x.sub ? h("span", { class: "muted mono small" }, x.sub) : null)));
+    this.list().querySelector(".combo-item.active")?.scrollIntoView({ block: "nearest" });
+  },
+  move(d) {
+    if (!this.items.length) return;
+    this.active = (this.active + d + this.items.length) % this.items.length;
+    [...this.list().querySelectorAll(".combo-item")].forEach((el, n) => el.classList.toggle("active", n === this.active));
+    this.list().querySelector(".combo-item.active")?.scrollIntoView({ block: "nearest" });
+  },
+  pick(id) {
+    this.close();
+    const sel = $("projectSel");
+    if (id === sel.value) return;
+    sel.value = id;
+    onPickProject();
+  },
+  wire() {
+    const i = this.input();
+    i.addEventListener("focus", () => this.open());
+    i.addEventListener("click", () => { if (!this.isOpen()) this.open(); });
+    i.addEventListener("input", () => { if (!this.isOpen()) this.open(); this.filter(); });
+    i.addEventListener("blur", () => this.close());
+    i.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!this.isOpen()) this.open(); else this.move(e.key === "ArrowDown" ? 1 : -1); }
+      else if (e.key === "Enter") { e.preventDefault(); if (this.isOpen() && this.items[this.active]) this.pick(this.items[this.active].id); else this.open(); }
+      else if (e.key === "Escape") { e.preventDefault(); this.close(); }
+    });
+    document.querySelector("#projectCombo > i").addEventListener("mousedown", (e) => { e.preventDefault(); if (this.isOpen()) this.close(); else i.focus(); });
+  },
+};
 async function onPickProject() {
   const sel = $("projectSel");
+  const before = App.config.projectId || "";
   let project = sel.value;
   if (project === "__enter") {
     project = await ask({ title: "Enter a project ID", message: "The Unity Cloud project's UUID.", value: App.config.projectId || "", placeholder: "00000000-0000-0000-0000-000000000000", ok: "Use project" });
-    if (!project) { sel.value = App.config.projectId || ""; return; }
+    if (!project) { sel.value = before; ProjectCombo.close(); return; }
     if (![...sel.options].some((o) => o.value === project)) sel.prepend(h("option", { value: project }, `${short(project)}…`));
     sel.value = project;
   }
+  ProjectCombo.close();
   if (!project) return;
   const org = $("org").value.trim();
+  if (!(await confirmSwitch("project"))) { sel.value = before; ProjectCombo.close(); return; }
   await postJson("/api/select", { organizationId: org, projectId: project });
   writePref(selectionKey(), { org, project });
-  if ((await loadConfig()) === "ok") await openProject();
+  refreshAllTabs();
+}
+
+// What a switch of org or project would cut short in the page: unsaved edits in a tab, and calls it's watching
+// (Pipeline keeps doing the work; the page just stops following it).
+async function confirmSwitch(what) {
+  const unsaved = App.examples.map((e) => ({ name: e.name, n: e.unsaved?.() ?? 0 })).filter((x) => x.n > 0);
+  const running = Ops.running();
+  if (!unsaved.length && !running.length) return true;
+  const lines = [
+    ...unsaved.map((x) => `${x.name}: ${x.n} unsaved change${x.n === 1 ? "" : "s"} will be lost.`),
+    running.length ? `${running.length} running call${running.length === 1 ? "" : "s"} will keep going in Pipeline, but this page stops following ${running.length === 1 ? "it" : "them"}.` : null,
+  ].filter(Boolean);
+  return ask({ title: `Switch ${what}?`, message: `Every tab reloads on the new ${what}. ${lines.join(" ")}`, ok: `Switch ${what}`, danger: unsaved.length > 0 });
+}
+
+// Every tab starts over on the new org/project: the page reloads (the pick is already saved on the server
+// and in this browser), and comes back on the same tab.
+function refreshAllTabs() {
+  location.reload();
 }
 
 // The remembered org/project is per environment: a staging pick means nothing in production.
@@ -484,6 +592,7 @@ async function start() {
   if (state === "token") {
     // Nothing can be listed without a token: show what's remembered, and what to do.
     put($("projectSel"), h("option", { value: project ?? "" }, project ? `${short(project)}… (needs a token to list)` : "(needs a token)"));
+    ProjectCombo.close();
     $("orgName").textContent = "";
     const pill = $("service");
     pill.textContent = "project service: needs a token";
@@ -622,6 +731,7 @@ async function loadBranches() {
   const same = JSON.stringify(r.branches) === JSON.stringify(App.branches);
   App.branches = r.branches;
   App.heads = r.heads ?? {};
+  App.branchSources = r.sources ?? [{ kind: "git", name: "git", repository: r.repository, branches: r.branches, heads: r.heads ?? {}, error: r.gitError }];
   App.repository = r.repository;
   $("cfgRepo").textContent = r.repository ?? "(unknown until a workbench exists)";
   App.branch ??= App.config.branch;
@@ -672,26 +782,91 @@ async function followServiceThenReload(preferId) {
 // Workbenches are listed under the git branch they were made from (gitBranch, from the server). One whose
 // branch can't be told (made elsewhere, from a commit several branches share) shows under each of those
 // branches, marked; one made from an older commit shows under "branch unknown" on every branch.
-const behindHead = (w, branch) => {
-  const head = App.heads?.[branch ?? w.gitBranch];
-  return head && w.upstreamRevision && head !== w.upstreamRevision ? head : null;
-};
+// Where a workbench stands against its branch comes from the server as upstream, the same for every version control
+// (git, Unity Version Control): { kind, name, branch, revision, head, behind, shortRevision, shortHead, error }.
+const behindHead = (w) => (w?.upstream?.behind ? w.upstream.head : null);
+// A revision short enough to show: a git sha's 7 characters, a changeset GUID's first 8.
+const shortRev = (r) => (r ? r.slice(0, r.includes("-") ? 8 : 7) : "?");
+// What the workbench's version control is called, for buttons and messages.
+const vcsName = (w) => w?.upstream?.name ?? (w?.type === "uvcs" ? "Unity Version Control" : "git");
 const workbenchName = (w) => (w?.name && !/^wb-[0-9a-f]{32}$/i.test(w.name) ? w.name : null);
 const workbenchLabel = (w, branch = App.branch) => `${workbenchName(w) ? `${workbenchName(w)} · ` : ""}${short(w.workbenchId)} · ${w.upstreamRevision ? "@" + w.upstreamRevision.slice(0, 7) : ""}` +
   (w.createdAt ? ` · ${new Date(w.createdAt).toLocaleDateString()}` : "") +
   (!w.gitBranch && w.gitBranchCandidates ? ` · ${w.gitBranchCandidates.join(" or ")}?` : "") +
-  (w.gitBranch && behindHead(w, branch) ? ` · behind ${App.heads[branch].slice(0, 7)}` : "");
+  (behindHead(w) ? ` · behind ${w.upstream.shortHead}` : "");
 const byNewest = (a, b) => new Date(b.createdAt ?? 0) - new Date(a.createdAt ?? 0);
+// Unity Version Control workbenches have no git branch: they're listed in a group of their own on every branch.
+const isUvcsWorkbench = (w) => w.type === "uvcs";
 const workbenchesOn = (branch) => App.workbenches
-  .filter((w) => w.gitBranch === branch || (!w.gitBranch && w.gitBranchCandidates?.includes(branch)))
+  .filter((w) => !isUvcsWorkbench(w) && (w.gitBranch === branch || (!w.gitBranch && w.gitBranchCandidates?.includes(branch))))
   .sort(byNewest);
-const workbenchesUnknown = () => App.workbenches.filter((w) => !w.gitBranch && !w.gitBranchCandidates?.length).sort(byNewest);
-function workbenchOptions(branch) {
-  const on = workbenchesOn(branch), unknown = workbenchesUnknown();
+const workbenchesUnknown = () => App.workbenches.filter((w) => !isUvcsWorkbench(w) && !w.gitBranch && !w.gitBranchCandidates?.length).sort(byNewest);
+const workbenchesUvcs = () => App.workbenches.filter(isUvcsWorkbench).sort(byNewest);
+// Every workbench the picker shows on this branch: what selection can land on.
+const workbenchesListed = (branch) => [...workbenchesOn(branch), ...workbenchesUnknown(), ...workbenchesUvcs()];
+// A workbench from a version control other than git, as an option: its repository and branch say where it's from.
+const vcsWorkbenchOption = (w) => h("option", { value: w.workbenchId, title: `${vcsName(w)}: ${w.upstreamRepository ?? ""} ${w.upstream?.branch ?? w.upstreamBranch ?? ""}${w.upstreamRevision ? ` @${w.upstreamRevision}` : ""}` },
+  `${workbenchName(w) ? `${workbenchName(w)} · ` : ""}${short(w.workbenchId)} · ${w.upstreamRepository ?? "?"} ${w.upstream?.branch ?? w.upstreamBranch ?? ""}` +
+  (w.state && w.state !== "ready" ? ` · ${w.state}` : "") + (w.createdAt ? ` · ${new Date(w.createdAt).toLocaleDateString()}` : "") +
+  (behindHead(w) ? ` · behind ${w.upstream.shortHead}` : ""));
+
+// Branches of every version control the project's workbenches come from, behind one key: a git branch is its name
+// (as it always was); another kind's is "kind:repository#branch". Compare and anything else that lets you pick "a
+// branch" goes through these, so a new version control shows up there by itself.
+const branchKey = (kind, repository, branch) => (kind === "git" ? branch : `${kind}:${repository}#${branch}`);
+function parseBranchKey(key) {
+  const m = /^([a-z]+):(.*)#(.*)$/.exec(key ?? "");
+  return m ? { kind: m[1], repository: m[2], branch: m[3] } : { kind: "git", repository: App.repository, branch: key };
+}
+const sourceOf = (key) => { const k = parseBranchKey(key); return (App.branchSources ?? []).find((s) => s.kind === k.kind && (k.kind === "git" || s.repository === k.repository)); };
+// How a branch reads in a list: a git branch by its name; another kind's with its repository and system.
+function branchLabel(key) {
+  const k = parseBranchKey(key);
+  return k.kind === "git" ? k.branch : `${k.branch} · ${k.repository} (${sourceOf(key)?.name ?? k.kind})`;
+}
+// Every branch to pick from, git's first.
+const allBranchKeys = () => (App.branchSources ?? [{ kind: "git", branches: App.branches ?? [] }])
+  .flatMap((s) => [...(s.branches ?? [])].map((b) => branchKey(s.kind, s.repository, b)));
+// The branch a workbench is on, as a key.
+const branchKeyOf = (w) => (!w ? null : (w.type ?? "git") === "git" ? w.gitBranch ?? null
+  : w.upstream?.branch ? branchKey(w.type, w.upstreamRepository, w.upstream.branch) : null);
+// The workbenches on a branch, newest first.
+function workbenchesOnKey(key) {
+  const k = parseBranchKey(key);
+  if (k.kind === "git") return workbenchesOn(k.branch);
+  return App.workbenches.filter((w) => w.type === k.kind && w.upstreamRepository === k.repository && w.upstream?.branch === k.branch).sort(byNewest);
+}
+// The workbench options for a branch: git's with the unknown ones too, as the bar lists them.
+function workbenchOptionsFor(key) {
+  const k = parseBranchKey(key);
+  if (k.kind === "git") return workbenchOptions(k.branch, { gitOnly: true });
+  const on = workbenchesOnKey(key);
+  return on.length ? on.map(vcsWorkbenchOption) : h("option", { value: "" }, `(no workbench on ${k.branch})`);
+}
+// Create a workbench on a branch of any version control. Another kind's needs a VCS connection: the one its
+// workbenches use, else the project's connection that reaches the repository (as New workbench picks it).
+async function createWorkbenchOn(key, opts = {}) {
+  const k = parseBranchKey(key);
+  if (k.kind === "git") return createWorkbench(k.branch, App.repository, opts);
+  let vcsConnectionId = sourceOf(key)?.vcsConnectionId ?? workbenchesOnKey(key).find((w) => w.vcsConnectionId)?.vcsConnectionId ?? null;
+  if (!vcsConnectionId) {
+    let connections = [];
+    try { connections = await getJson("/api/vcs-connections"); } catch { /* none to pick from */ }
+    const spec = k.kind === "uvcs" ? normalizeUvcs(k.repository) : k.repository;
+    vcsConnectionId = connections.find((c) => covers(c, spec))?.id ?? null;
+  }
+  if (!vcsConnectionId) { banner(`A ${sourceOf(key)?.name ?? k.kind} workbench needs a VCS connection that reaches ${k.repository}: add one in Configuration > Version control.`, "info"); return null; }
+  return createWorkbench(k.branch, k.repository, { ...opts, type: k.kind, vcsConnectionId });
+}
+
+function workbenchOptions(branch, { gitOnly = false } = {}) {
+  const on = workbenchesOn(branch), unknown = workbenchesUnknown(), uvcs = gitOnly ? [] : workbenchesUvcs();
   const opt = (w) => h("option", { value: w.workbenchId, title: `${w.upstreamRepository ?? ""}\nmade from ${w.gitBranch ?? "an unknown branch"} @${(w.upstreamRevision ?? "").slice(0, 7)}` }, workbenchLabel(w, branch));
+  const uvcsOpt = vcsWorkbenchOption;
   return [
     on.length ? on.map(opt) : h("option", { value: "" }, `(no workbench on ${branch})`),
     unknown.length ? h("optgroup", { label: "Branch unknown (made elsewhere, from an older commit)" }, unknown.map(opt)) : null,
+    uvcs.length ? h("optgroup", { label: "Unity Version Control" }, uvcs.map(uvcsOpt)) : null,
   ];
 }
 
@@ -699,12 +874,12 @@ function renderWorkbenchPicker(preferId) {
   const onBranch = workbenchesOn(App.branch);
   const sel = $("workbench");
   put(sel, workbenchOptions(App.branch));
-  const listed = [...onBranch, ...workbenchesUnknown()];
+  const listed = workbenchesListed(App.branch);
   // The workbench last picked on this branch (it may be one whose branch isn't known).
   const remembered = (readPref("workbenchByBranch") ?? {})[App.branch];
   const forView = viewSelection(App.view);
   const pick = listed.find((w) => w.workbenchId === preferId)
-    ?? onBranch.find((w) => w.workbenchId === App.wb)
+    ?? listed.find((w) => w.workbenchId === App.wb)
     ?? (forView?.branch === App.branch ? listed.find((w) => w.workbenchId === forView.wb) : null)
     ?? listed.find((w) => w.workbenchId === remembered)
     ?? onBranch.find((w) => w.workbenchId === App.config.workbenchId)
@@ -743,7 +918,7 @@ async function loadWorkbenchList() {
   try { App.workbenches = await getJson("/api/workbenches"); } catch { return; }
   App.emit("workbenches");
   if (creatingOn(App.branch)) return;   // the picker says "Creating…" until it's done
-  const listed = [...workbenchesOn(App.branch), ...workbenchesUnknown()];
+  const listed = workbenchesListed(App.branch);
   if (!App.wb || !listed.some((w) => w.workbenchId === App.wb)) { renderWorkbenchPicker(); return; }
   const sel = $("workbench");
   put(sel, workbenchOptions(App.branch));
@@ -764,33 +939,71 @@ async function changeBranch() {
   renderWorkbenchPicker();
 }
 
+// Whether a connection reaches a repo: the same repo, or (Pipeline 1.0 connects an organization) the repo's
+// owner on the same host. GitHub connections name the API host (api.github.com/owner) for github.com repos.
+function covers(connection, repository) {
+  if (uvcsTarget(repository) || uvcsTarget(connection?.url)) return coversUvcs(connection, repository);
+  const parts = (u) => {
+    try {
+      const url = new URL((u ?? "").trim().replace(/\.git$/, ""));
+      const host = url.host.toLowerCase().replace(/^api\.github\.com$/, "github.com").replace(/^www\./, "");
+      return [host, ...url.pathname.split("/").filter(Boolean).map((x) => x.toLowerCase())];
+    } catch { return null; }
+  };
+  const c = parts(connection?.url), r = parts(repository);
+  if (!c || !r || c.length < 2 || c[0] !== r[0]) return false;
+  return c.slice(1).every((seg, i) => r[i + 1] === seg);
+}
+
 async function newWorkbench() {
   // The project's VCS connections (only a workbench made with one can publish): offer the one for this repo.
   let connections = null;
   try { connections = await getJson("/api/vcs-connections"); } catch { /* listed below as unknown */ }
-  const norm = (u) => (u ?? "").toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
   // A new project has no workbenches to learn the repo from: use its only VCS connection's repo.
   if (!App.repository && connections?.length === 1) App.repository = connections[0].url;
-  const chosen = readPref("vcsConnectionId");
-  let forRepo = connections?.find((c) => c.id === chosen) ?? connections?.find((c) => norm(c.url) === norm(App.repository));
-  // No connection for this repo: offer to make one now, so the workbench can publish.
+  // A saved choice counts only while the project still has it (a deleted connection can't publish).
+  const saved = readPref("vcsConnectionId");
+  const chosen = connections == null || connections.some((c) => c.id === saved) ? saved : null;
+  let forRepo = connections?.find((c) => c.id === chosen) ?? connections?.find((c) => covers(c, App.repository))
+    ?? (connections?.length === 1 ? connections[0] : null);
+  // No connection at all: offer to make one now, so the workbench can publish. With some, the dialog lets you pick.
   let connectionError = null;
-  if (connections && !forRepo && App.repository) {
+  if (connections && !connections.length && App.repository) {
     const made = await createVcsConnection(App.repository);
     if (made?.error) connectionError = made.error;
     else if (made) { connections.push(made); forRepo = made; }
   }
   const vcsHint = connections == null ? "Couldn't list this project's connections. Needed to publish (push) back to git."
     : !connections.length ? "This project has no VCS connection yet (Build Automation > Source control in the dashboard). Without one the workbench is read-only: it can't publish."
-    : `Needed to publish. This project's: ${connections.map((c) => `${c.name} (${c.gitProvider ?? c.type}) ${c.id}`).join("; ")}`;
+    : "Needed to publish (push) back to git. Add or remove connections in Configuration > Version control.";
   const today = new Date().toLocaleDateString("en", { month: "short", day: "2-digit" }).toLowerCase().replace(/\s+/g, "-");
+  const lastKind = readPref("wbKind") === "uvcs" || uvcsTarget(App.repository) ? "uvcs" : "git";
   const r = await askFields({
-    title: `New workbench on ${App.branch}`,
-    message: "It starts from the branch's latest commit and doesn't follow later pushes.",
+    title: "New workbench",
+    message: "It starts from the branch's latest commit or changeset and doesn't follow later ones.",
     fields: [
-      { id: "name", label: "Name", value: `${App.branch}-${today}`, placeholder: "space-shooter-main", hint: "Empty: Pipeline names it wb-{id}." },
-      { id: "repository", label: "Repository", value: App.repository ?? "", placeholder: "https://github.com/owner/repo", hint: "The git repo it tracks." },
-      { id: "vcs", label: "VCS connection (optional)", value: forRepo?.id ?? chosen ?? "", placeholder: "00000000-0000-0000-0000-000000000000", hint: vcsHint },
+      { id: "kind", label: "Version control", value: lastKind, options: [
+        { value: "git", label: "Git (GitHub, GitLab…)" },
+        { value: "uvcs", label: "Unity Version Control" },
+      ] },
+      { id: "repository", label: "Repository", value: lastKind === "uvcs" ? (readPref("uvcsRepo") ?? "") : (App.repository ?? ""),
+        placeholder: "https://github.com/owner/repo  or  project/repo",
+        hint: "Git: the repo's URL. Unity Version Control: the repository as your client names it (Game/Game, or Game@Game), on this organization's server." },
+      { id: "branch", label: "Branch", value: lastKind === "uvcs" ? (readPref("uvcsBranch") ?? "/main") : App.branch, placeholder: "main  or  /main",
+        hint: "Git: a branch name. Unity Version Control: a branch path such as /main." },
+      { id: "name", label: "Name", value: `${(lastKind === "uvcs" ? "uvcs" : App.branch)}-${today}`, placeholder: "space-shooter-main", hint: "Empty: Pipeline names it wb-{id}." },
+      connections
+        // A dropdown of the project's connections; the ones that reach this repo first.
+        ? { id: "vcs", label: "VCS connection", value: forRepo?.id ?? "", hint: vcsHint,
+            options: [
+              ...[...connections].sort((a, b) => covers(b, App.repository) - covers(a, App.repository)).map((c) => ({
+                value: c.id, title: `${c.url ?? ""}\n${c.id}`,
+                label: `${c.name} · ${c.gitProvider ?? c.type ?? "git"} · ${short(c.id)}${App.repository && !covers(c, App.repository) ? " (not for this repo)" : ""}`,
+              })),
+              { value: "", label: "None (git only: the workbench can't publish)" },
+            ] }
+        // Couldn't list them: type an id.
+        : { id: "vcs", label: "VCS connection (optional)", value: chosen ?? "", placeholder: "00000000-0000-0000-0000-000000000000", hint: vcsHint },
     ],
     ok: "Create",
     error: connectionError && `The VCS connection wasn't created: ${connectionError}
@@ -798,9 +1011,25 @@ You can still create the workbench without one (it won't be able to publish), or
   });
   if (!r) return;
   if (!r.repository) { banner("A workbench needs the repository it's made from."); return; }
+  if (!r.branch) { banner("A workbench needs the branch it's made from."); return; }
+  writePref("wbKind", r.kind);
+  if (r.kind === "uvcs") {
+    if (!r.vcs) { banner("A Unity Version Control workbench needs a connection to the organization's server (Pipeline refuses one without, invalid_request). Add one in Configuration > Version control."); return; }
+    // The repository's name on this organization's server: Game@Game (as the desktop client shows it) is Game/Game.
+    const spec = normalizeUvcs(r.repository);
+    if (!spec) { banner(`"${r.repository}" isn't a Unity Version Control repository: give it as project/repo (Game/Game).`); return; }
+    const repo = spec.slice(0, spec.indexOf("@"));
+    writePref("uvcsRepo", repo);
+    writePref("uvcsBranch", r.branch);
+    await createWorkbench(r.branch, repo, { name: r.name || null, vcsConnectionId: r.vcs || null, type: "uvcs" });
+    return;
+  }
+  if (uvcsTarget(r.repository) || !/^(https?:\/\/|git@)/i.test(r.repository.trim())) {
+    banner(`"${r.repository}" isn't a git URL. For a Unity Version Control repository, pick Unity Version Control.`); return;
+  }
   writePref("vcsConnectionId", r.vcs || null);
   loadVcsConnections();
-  await createWorkbench(App.branch, r.repository, { name: r.name || null, vcsConnectionId: r.vcs || null });
+  await createWorkbench(r.branch, r.repository, { name: r.name || null, vcsConnectionId: r.vcs || null });
 }
 
 /**
@@ -810,7 +1039,50 @@ You can still create the workbench without one (it won't be able to publish), or
 // A git connection for the repo (Build Automation), with a token that can push: what lets a workbench
 // publish. The token goes to Build Automation; this app doesn't keep it. Resolves to the connection, null when
 // skipped, or { error } when it failed (the workbench dialog that follows shows it).
-async function createVcsConnection(repository) {
+// A Unity Version Control repository (repo@org@cloud, org@cloud, repo@[ssl:]host:port, [ssl:]host:port) rather than
+// a git URL, and what a connection to it targets: its organization or its server (one repository is refused, UIM0309).
+// The server's parse is PipelineClient.ParseUvcs; this one only decides what the dialog asks for.
+function uvcsTarget(repository) {
+  const s = (repository ?? "").trim();
+  if (!s || s.includes("://") || /\s/.test(s)) return null;
+  if (/@cloud$/i.test(s)) {
+    const parts = s.split("@");
+    return (parts.length === 2 || parts.length === 3) && parts.every(Boolean) ? { target: `${parts.at(-2)}@cloud`, cloud: true } : null;
+  }
+  const server = s.includes("@") ? s.slice(s.lastIndexOf("@") + 1) : s;
+  return /^(ssl:)?[^:@]+:\d{1,5}$/i.test(server) ? { target: server, cloud: false } : null;
+}
+
+// The connection's target covers a UVCS repository: org@cloud covers repo@org@cloud; host:port covers repo@host:port.
+function coversUvcs(connection, repository) {
+  const c = (connection?.url ?? "").trim().toLowerCase(), r = (repository ?? "").trim().toLowerCase();
+  if (!c || !r) return false;
+  const t = uvcsTarget(c)?.target, rt = uvcsTarget(r)?.target;
+  return !!t && t === rt;
+}
+
+// What was typed for a Unity Version Control repository, in a form uvcsTarget reads. A Unity Cloud organization's
+// UVCS server is named by the organization's id, not its name (project/repo@3574429749338@cloud), so a repository
+// typed without one (Atrio_demo/Atrio_demo, or project@repo as the desktop client shows it) is on the selected
+// organization's server. A full spec, an id (repo@3574429749338) or a self-hosted server is kept. Null when unreadable.
+function normalizeUvcs(typed, orgId = App.config?.organizationId) {
+  const s = (typed ?? "").trim().replace(/^(plastic|uvcs):\/\//i, "");
+  if (uvcsTarget(s)) return s;
+  if (/^[\w./-]+@\d+$/.test(s)) return `${s}@cloud`;
+  if (!orgId) return null;
+  if (/^[\w./-]+$/.test(s)) return `${s}@${orgId}@cloud`;
+  const m = /^([\w./-]+)@([\w.-]+)$/.exec(s);
+  return m ? `${m[1]}/${m[2]}@${orgId}@cloud` : null;
+}
+
+// kind: "uvcs" or "git" when the person picked it; otherwise told from the repository's form.
+async function createVcsConnection(repository, kind = null) {
+  if (kind === "uvcs") {
+    const spec = normalizeUvcs(repository);
+    if (!spec) return { error: `"${repository}" isn't a Unity Version Control repository. Use repo@org@cloud (or just the organization), or repo@host:port for your own server.` };
+    return createUvcsConnection(spec);
+  }
+  if (kind !== "git" && uvcsTarget(repository)) return createUvcsConnection(repository);
   const r = await askFields({
     title: "Let workbenches publish to git?",
     message: `There's no VCS connection for ${repository} in this project, so a new workbench could read the repo but not push to it. ` +
@@ -838,11 +1110,55 @@ async function createVcsConnection(repository) {
   }
 }
 
-async function createWorkbench(branch, repository = App.repository, { select = true, replacing = null, example, name = null, vcsConnectionId = null } = {}) {
+async function createUvcsConnection(repository) {
+  const { target, cloud } = uvcsTarget(repository);
+  const r = await askFields({
+    title: "Connect Unity Version Control",
+    message: `A connection holds the credential Pipeline uses to read and check in. It connects ${cloud ? `the organization ${target}` : `the server ${target}`}, ` +
+      "so every repository in it can be used (Integration Manager doesn't connect a single repository).",
+    fields: [
+      { id: "authType", label: "Sign-in", value: cloud ? "SSOWorkingMode" : "UPWorkingMode", options: [
+        { value: "SSOWorkingMode", label: "Unity ID (SSO): a UVCS access token", title: "A Unity Version Control access token (it starts with TOKEN) of a Unity ID that can use the organization" },
+        { value: "UPWorkingMode", label: "User and password", title: "A user of the server, and its password or a token" },
+        { value: "LDAPWorkingMode", label: "LDAP: user and password", title: "An LDAP user of the server, and its password or a token" },
+      ] },
+      { id: "user", label: cloud ? "User (optional in the cloud)" : "User", value: readPref("uvcsUser") ?? "", placeholder: cloud ? "you@example.com" : "user",
+        hint: cloud ? "Who the credential belongs to. Required for user and password, and for a server." : "The server user the credential belongs to." },
+      { id: "token", label: "Token or password", secret: true, placeholder: "TOKEN…",
+        hint: "Unity ID (SSO): a UVCS access token, which starts with TOKEN (Integration Manager refuses anything else, UIM0203). " +
+          "User and password or LDAP: the password, or such a token. Sent to Integration Manager, which checks it before storing it. Not kept here." },
+      { id: "name", label: "Connection name", value: target.replace(/@cloud$/i, "").replace(/^ssl:/i, ""), placeholder: "my-org" },
+    ],
+    ok: "Create connection",
+  });
+  if (!r) return null;
+  if (!r.token) return { error: "it needs a token or password." };
+  if (r.authType === "SSOWorkingMode" && !/^TOKEN/.test(r.token.trim()))
+    return { error: "with Unity ID (SSO) it needs a Unity Version Control access token, which starts with TOKEN (UIM0203). A Unity sign-in token or a password won't do." };
+  if ((!cloud || r.authType !== "SSOWorkingMode") && !r.user) return { error: "it needs the user the credential belongs to." };
+  if (r.user) writePref("uvcsUser", r.user);
+  const op = Ops.start({ title: `Connect ${target}`, kind: "workbench", steps: [{ id: "create", label: "Create the VCS connection (Integration Manager)" }] });
+  try {
+    op.step("create", "active");
+    const c = await postJson("/api/vcs-connections", { name: r.name, url: repository, user: r.user || null, token: r.token, authType: r.authType }, op);
+    op.step("create", "done", short(c.connectionId ?? c.id ?? "")).done(`Connection to ${target} created`);
+    return { ...c, id: c.id ?? c.connectionId };
+  } catch (e) {
+    op.fail(e);
+    return { error: describeError(e) };
+  }
+}
+
+// The project's workbench with this name, from every branch (the picker lists one branch's), or null.
+async function workbenchNamed(name) {
+  try { return (await getJson("/api/workbenches")).find((w) => w.name === name) ?? null; } catch { return null; }
+}
+
+async function createWorkbench(branch, repository = App.repository, { select = true, replacing = null, example, name = null, vcsConnectionId = null, type = "git" } = {}) {
   const op = Ops.start({ title: `Create ${name ? `workbench ${name}` : "a workbench"} on ${branch}`, kind: "workbench", example,
     steps: [{ id: "service", label: "Project service" }, { id: "created", label: "Create the workbench" }, { id: "validating", label: "Import and validate" }, { id: "settled", label: "Ready to read" }] });
   Object.assign(op, { creating: true, branch, strip: true });
-  op.retry = { label: "Try again", run: () => createWorkbench(branch, repository, { select, example, name, vcsConnectionId }) };
+  op.retry = { label: "Try again", run: () => createWorkbench(branch, repository, { select, example, name, vcsConnectionId, type }) };
   if (select) {
     $("newWorkbench").disabled = true;
     selectWorkbench(null);
@@ -858,12 +1174,12 @@ async function createWorkbench(branch, repository = App.repository, { select = t
       before.delete(replacing);
     }
     op.step("created", "active", "creating");
-    const wb = await postJson("/api/workbenches", { branch, repository, name, vcsConnectionId }, op);
+    const wb = await postJson("/api/workbenches", { branch, repository, name, vcsConnectionId, type }, op);
     if (before.has(wb.workbenchId)) {
       // The pipeline handed back a workbench we already had: nothing new was made.
       const from = wb.upstreamRevision?.slice(0, 7), head = App.heads?.[branch];
       op.step("created", "failed", `got ${short(wb.workbenchId)} back`);
-      op.retry = { label: `Delete ${short(wb.workbenchId)} and create a new one`, run: () => createWorkbench(branch, repository, { select, replacing: wb.workbenchId, example, name, vcsConnectionId }) };
+      op.retry = { label: `Delete ${short(wb.workbenchId)} and create a new one`, run: () => createWorkbench(branch, repository, { select, replacing: wb.workbenchId, example, name, vcsConnectionId, type }) };
       op.fail(`Pipeline handed back the existing workbench ${short(wb.workbenchId)}${from ? `, made from ${from}` : ""}, instead of creating one` +
         `${head && from && !head.startsWith(from) ? `. ${branch} is now at ${head.slice(0, 7)}` : ""}.`);
       await loadWorkbenches(select ? wb.workbenchId : App.wb);
@@ -887,8 +1203,24 @@ async function createWorkbench(branch, repository = App.repository, { select = t
     }
     return wb.workbenchId;
   } catch (e) {
-    op.fail(e);
-    return null;
+    const existing = name && e?.body?.causeCode === "name_conflict" ? await workbenchNamed(name) : null;
+    if (!existing) { op.fail(e); return null; }
+    op.step("created", "done", `${short(existing.workbenchId)}, already made`);
+    op.note(`A workbench named ${name} already exists (${short(existing.workbenchId)}), most likely from an earlier try: following it instead of making another.`);
+    op.wb = existing.workbenchId;
+    if (select) {
+      App.wbOp = op;
+      await loadWorkbenches(existing.workbenchId);
+      if (!App.workbenches.some((w) => w.workbenchId === existing.workbenchId)) {
+        App.workbenches.push(existing);
+        renderWorkbenchPicker(existing.workbenchId);
+      }
+      if (App.wb !== existing.workbenchId) selectWorkbench(existing.workbenchId);
+    } else {
+      await loadWorkbenches(App.wb);
+      try { await waitUntilSettled(existing.workbenchId, op); op.done(); } catch (e2) { op.fail(e2); }
+    }
+    return existing.workbenchId;
   } finally {
     $("newWorkbench").disabled = false;
     // Nothing was made: put the workbench list back (the strip says what happened).
@@ -896,26 +1228,28 @@ async function createWorkbench(branch, repository = App.repository, { select = t
   }
 }
 
-// Push the workbench's changes (its revisions since it was made) to the git branch it came from.
+// Push the workbench's changes (its revisions since it was made) to the branch it came from, in whichever version
+// control that is: the workbench's upstream says which branch, and where it is.
 async function publishWorkbench() {
   const wb = App.wb;
   if (!wb || !App.revision) { banner("Pick a workbench that's ready to read first.", "info"); return; }
   if (Ops.running().some((o) => o.kind === "publish")) { banner("A publish is already running.", "info"); return; }
-  const branch = App.gitBranchOf(wb);
+  const w = App.workbenches.find((x) => x.workbenchId === wb);
+  const up = w?.upstream, branch = up?.branch, vcs = vcsName(w), isGit = (up?.kind ?? w?.type ?? "git") === "git";
   if (!branch) {
-    banner(`Can't tell which git branch workbench ${short(wb)} was made from, so it isn't published from here. Publish from a workbench this app created.`);
+    banner(`Can't tell which ${vcs} branch workbench ${short(wb)} was made from, so it isn't published from here. Publish from a workbench this app created.`);
     return;
   }
   const message = await ask({
     title: `Publish workbench ${short(wb)} to ${branch}?`,
-    message: `Pushes this workbench's changes (revision ${App.revision}) to the git branch ${branch} on GitHub.\n\n` +
-      "Pipeline pushes with its own git token, so the commit won't carry your git identity. " +
-      "If Pipeline can't push to the branch directly, the commit lands on a draft branch instead. It can take a few minutes.",
-    value: `Publish from Pipeline workbench ${short(wb)}`, placeholder: "Commit message", ok: "Publish",
+    message: `Puts this workbench's changes (revision ${App.revision}) on the ${vcs} branch ${branch} of ${w.upstreamRepository ?? "its repository"}.\n\n` +
+      `Pipeline publishes through the project's ${vcs} connection, so the change won't carry your own identity. ` +
+      "If Pipeline can't publish to the branch directly (it moved on), the change lands on a draft branch instead. It can take a few minutes.",
+    value: `Publish from Pipeline workbench ${short(wb)}`, placeholder: isGit ? "Commit message" : "Checkin comment", ok: "Publish",
   });
   if (message === null) return;
   const op = Ops.start({ title: `Publish workbench ${short(wb)} to ${branch}`, kind: "publish",
-    steps: [{ id: "publish", label: `Publish to ${branch}` }, { id: "check", label: "Check the branch on GitHub" }] });
+    steps: [{ id: "publish", label: `Publish to ${branch}` }, { id: "check", label: `Check the branch in ${vcs}` }] });
   Object.assign(op, { strip: true, wb, retry: { label: "Try again", run: () => publishWorkbench() } });
   $("publishWorkbench").disabled = true;
   try {
@@ -925,32 +1259,83 @@ async function publishWorkbench() {
     op.step("check", "active");
     op.note(`Pipeline answered ${r.status}: ${(r.response || "(no body)").slice(0, 400)}`);
     const moved = r.headAfter && r.headAfter !== r.headBefore;
-    op.step("check", "done", moved ? `${branch} @${r.headAfter.slice(0, 7)}` : "no new commit");
+    op.step("check", "done", moved ? `${branch} @${shortRev(r.headAfter)}` : "nothing new on the branch");
     if (r.publishedRevision === "") {
       op.retry = null;
       op.done(`Nothing to publish: workbench ${short(wb)} has no changes since it was made from ${branch}.`);
     } else if (r.outcome === "drafted") {
       op.retry = null;
-      op.done(`Landed on a draft branch${r.newBranches?.length ? `: ${r.newBranches.join(", ")}` : ""}, not on ${branch}. Merge it on GitHub.`);
+      op.done(`Landed on a draft branch${r.newBranches?.length ? `: ${r.newBranches.join(", ")}` : ""}, not on ${branch}. Merge it in ${vcs}.`);
     } else if (moved) {
       op.retry = null;
-      op.done(`Published revision ${r.publishedRevision ?? "?"}: ${branch} is now at ${r.headAfter.slice(0, 7)} (was ${r.headBefore?.slice(0, 7) ?? "?"})`);
+      op.done(`Published revision ${r.publishedRevision ?? "?"}: ${branch} is now at ${shortRev(r.headAfter)} (was ${shortRev(r.headBefore)})`);
     } else {
       op.retry = null;
-      op.done(`Published, but ${branch} didn't move (still ${r.headBefore?.slice(0, 7) ?? "?"}): nothing new to publish, or it landed elsewhere. See Details.`);
+      op.done(`Published, but ${branch} didn't move (still ${shortRev(r.headBefore)}): nothing new to publish, or it landed elsewhere. See Details.`);
     }
     refreshBranches();
+    loadWorkbenches(App.wb);
   } catch (e) {
     const text = describeError(e);
     if (/could not read Username|Authentication failed|Permission denied|403/.test(text)) {
       op.retry = null;
-      op.fail(`Pipeline couldn't push to ${branch}: it has no git credentials for this repository. ` +
-        "This workbench was made from the repo's public URL, without a VCS connection, so Pipeline can read the repo but not push to it. " +
-        "A workbench can't get a connection afterwards: create a new one with a VCS connection id (New workbench), then move your changes to it. " +
-        "Nothing changed on GitHub.\n\n" + text);
+      op.fail(`Pipeline couldn't publish to ${branch}: it has no ${vcs} credentials for this repository. ` +
+        "The workbench was made without a VCS connection that can write, so Pipeline can read the repository but not publish to it. " +
+        "A workbench can't get a connection afterwards: create a new one with a VCS connection (New workbench), then move your changes to it. " +
+        `Nothing changed in ${vcs}.\n\n` + text);
     } else op.fail(e);
+    // Pipeline couldn't push (no connection, a credential it can't read, a revision it couldn't process): your own git can.
+    if (isGit && /credential|VCS connection|could not read Username|Authentication failed|Permission denied|403|connection/i.test(text))
+      banner(`Pipeline couldn't publish workbench ${short(wb)}. You can push its changes with this computer's git instead.`, "error",
+        { label: "Push with local git…", onclick: () => pushWithLocalGit(`Pipeline's publish failed: ${text.split("\n")[0]}`) });
   } finally {
     $("publishWorkbench").disabled = false;
+  }
+}
+
+// Push the workbench's changes with this computer's git (LocalGitPush.cs): for when Pipeline's publish can't
+// (no VCS connection, a connection whose credential Pipeline can't read, a revision that failed to process).
+// Shows exactly which files go and which don't, and pushes only after you say so.
+async function pushWithLocalGit(why = null) {
+  const wb = App.wb;
+  if (!wb) { banner("Pick a workbench first.", "info"); return; }
+  if (Ops.running().some((o) => o.kind === "publish")) { banner("A publish is already running.", "info"); return; }
+  const op = Ops.start({ title: `Push workbench ${short(wb)} with local git`, kind: "publish",
+    steps: [{ id: "plan", label: "Collect the workbench's changes" }, { id: "push", label: "Commit and push with local git" }] });
+  Object.assign(op, { strip: true, wb });
+  let plan;
+  try {
+    op.step("plan", "active");
+    plan = await getJson(`/api/workbenches/${wb}/push-local`, op);
+    op.step("plan", "done", `${plan.files.length} file${plan.files.length === 1 ? "" : "s"}`);
+  } catch (e) { op.fail(e); return; }
+  if (!plan.files.length) {
+    op.retry = null;
+    op.done(`Nothing to push: workbench ${short(wb)} has no changes of its own since ${plan.baseCommit?.slice(0, 7)}` +
+      (plan.skipped.length ? ` (left out: ${plan.skipped.map((s) => `${s.path}, ${s.reason}`).join("; ")})` : "") + ".");
+    return;
+  }
+  const lines = plan.files.map((f) => `  ${f.kind} ${f.path}  (from ${f.source}${f.bytes != null ? `, ${f.bytes.toLocaleString()} bytes` : ""})`);
+  const skipped = plan.skipped.map((s) => `  ${s.path}: ${s.reason}`);
+  const message = await ask({
+    title: `Push to ${plan.branch} with your git?`,
+    message: (why ? `${why}\n\n` : "") +
+      `One commit on top of ${plan.branch} as it is on GitHub now, pushed with this computer's git credentials and your git identity. ` +
+      `Your local checkout isn't touched.\n\nPushed:\n${lines.join("\n")}` +
+      (skipped.length ? `\n\nLeft out:\n${skipped.join("\n")}` : ""),
+    value: `Changes from Pipeline workbench ${short(wb)}`, placeholder: "Commit message", ok: `Push to ${plan.branch}`,
+  });
+  if (message === null) { op.retry = null; op.done("Not pushed"); return; }
+  try {
+    op.step("push", "active", "git fetch, commit, rebase, push");
+    const r = await postJson(`/api/workbenches/${wb}/push-local`, { message: message || null }, op);
+    op.step("push", "done", `${r.branch} @${r.commit.slice(0, 7)}`);
+    op.retry = null;
+    op.done(`Pushed ${r.files.length} file${r.files.length === 1 ? "" : "s"}: ${r.branch} is now at ${r.commit.slice(0, 7)} (was ${r.headBefore.slice(0, 7)}).`);
+    refreshBranches();
+  } catch (e) {
+    op.retry = { label: "Try again", run: () => pushWithLocalGit() };
+    op.fail(e);
   }
 }
 
@@ -976,7 +1361,12 @@ function selectWorkbench(id) {
   if (id && App.branch) writePref("workbenchByBranch", { ...(readPref("workbenchByBranch") ?? {}), [App.branch]: id });
   if (usesWorkbenchBar(App.view) && App.branch) writePref("selectionByView", { ...(readPref("selectionByView") ?? {}), [App.view]: { branch: App.branch, wb: id } });
   if (id === App.wb && App.revision) return;
-  if (App.wbOp && App.wbOp.running && App.wbOp.wb && App.wbOp.wb !== id) App.wbOp.stop("You picked another workbench.");
+  if (App.wbOp && App.wbOp.running && App.wbOp.wb && App.wbOp.wb !== id) {
+    const op = App.wbOp;
+    App.wbOp = null;
+    if (op.creating) followInBackground(op);
+    else op.stop("You picked another workbench.");
+  }
   App.wb = id;
   App.revision = null;
   App.env = null;
@@ -988,58 +1378,87 @@ function selectWorkbench(id) {
   if (id) pollWorkbench(id, true);
 }
 
-// "Update from git" shows when the selected workbench was made from an older commit than its branch's latest.
+// "Update from …" shows when the selected workbench is behind its branch, in any version control (its upstream says).
+// "Publish to …" names the workbench's version control too.
 function renderUpdateButton() {
   const btn = $("updateWorkbench");
   const w = App.workbenches.find((x) => x.workbenchId === App.wb);
-  const head = w?.gitBranch && App.heads?.[w.gitBranch];
-  const behind = !!(head && w.upstreamRevision && head !== w.upstreamRevision);
+  const up = w?.upstream, behind = !!up?.behind;
   btn.hidden = !behind || !App.revision;
   btn.disabled = Ops.running().some((o) => o.kind === "workbench" && o.wb === App.wb);
-  if (behind) btn.title = `${w.gitBranch} is at ${head.slice(0, 7)}; this workbench was made from ${w.upstreamRevision.slice(0, 7)}. Bring it up to date.`;
+  btn.textContent = `Update from ${vcsName(w)}…`;
+  if (behind) btn.title = `${up.branch} is at ${up.shortHead}; this workbench is at ${up.shortRevision}. Fetch the branch's changes and merge them in.`;
+  const pub = $("publishWorkbench");
+  pub.textContent = `Publish to ${vcsName(w)}…`;
+  pub.title = `Put this workbench's changes on the ${vcsName(w)} branch it was made from${up?.branch ? ` (${up.branch})` : ""}`;
 }
 
-// Bring the workbench up to date with its git branch. Pipeline's sync is asked for, then checked: if the
-// workbench didn't move to the branch's latest commit, say so and offer a fresh workbench instead.
-async function updateWorkbench() {
+// Bring the workbench up to date with its branch, in whichever version control it comes from: Pipeline fetches the
+// branch's new changes and merges them into the workbench (POST …/pulls). When they clash with the workbench's own
+// changes (pull_conflict), you pick which side wins and it pulls again. Then checks the workbench got there.
+async function updateWorkbench(onConflict = null) {
   const wb = App.wb;
   const w = App.workbenches.find((x) => x.workbenchId === wb);
-  const branch = w?.gitBranch, head = App.heads?.[branch];
+  const up = w?.upstream, branch = up?.branch, head = up?.head, vcs = vcsName(w);
   if (!branch || !head) return;
-  const ok = await ask({
-    title: `Update workbench ${short(wb)} from ${branch}?`,
-    message: `${branch} is at ${head.slice(0, 7)}; this workbench was made from ${w.upstreamRevision.slice(0, 7)}. ` +
-      "Pipeline syncs the workbench with the branch, then validates it again (a minute or two).\n\n" +
-      "Changes made in the workbench that weren't published to git may conflict with what comes in.",
-    ok: "Update",
-  });
-  if (!ok) return;
-  const op = Ops.start({ title: `Update workbench ${short(wb)} from ${branch}`, kind: "workbench",
-    steps: [{ id: "sync", label: `Sync with ${branch} @${head.slice(0, 7)}` }, { id: "validating", label: "Validate" }, { id: "settled", label: "Ready to read" }] });
+  if (!onConflict) {
+    const ok = await ask({
+      title: `Update workbench ${short(wb)} from ${branch}?`,
+      message: `${branch} is at ${up.shortHead} in ${vcs}; this workbench is at ${up.shortRevision}. ` +
+        "Pipeline fetches the branch's changes and merges them into the workbench, then validates it again (a minute or two).\n\n" +
+        "If they clash with changes made in the workbench, you'll be asked which side to keep.",
+      ok: "Update",
+    });
+    if (!ok) return;
+  }
+  const op = Ops.start({ title: `Update workbench ${short(wb)} from ${branch}${onConflict ? ` (${onConflict === "keepUpstream" ? "keeping the branch's" : "keeping the workbench's"} on conflicts)` : ""}`, kind: "workbench",
+    steps: [{ id: "sync", label: `Fetch and merge ${branch} @${up.shortHead}` }, { id: "validating", label: "Validate" }, { id: "settled", label: "Ready to read" }] });
   Object.assign(op, { strip: true, wb });
   renderUpdateButton();
   try {
     op.step("sync", "active");
-    const r = await postJson(`/api/workbenches/${wb}/sync`, {}, op);
+    const r = await postJson(`/api/workbenches/${wb}/sync`, onConflict ? { onConflict } : {}, op);
     op.note(`Pipeline answered ${r.status}: ${(r.response || "").slice(0, 300)}`);
-    const latest = r.head ?? head;
-    if (r.commitAfter && r.commitAfter === latest) {
-      op.step("sync", "done", `now at ${latest.slice(0, 7)}`);
+    const latest = r.upstream?.head ?? r.head ?? head;
+    if (r.commitAfter && r.commitAfter.toLowerCase() === latest.toLowerCase()) {
+      op.step("sync", "done", `now at ${shortRev(latest)}`);
       const settled = await waitUntilSettled(wb, op);
       await loadWorkbenches(wb);
       if (App.wb === wb) await openRevision(wb, settled);
-      op.done(`Up to date with ${branch} @${latest.slice(0, 7)}, revision ${settled}`);
+      op.done(`Up to date with ${branch} @${shortRev(latest)}, revision ${settled}`);
     } else {
-      op.step("sync", "failed", `still at ${(r.commitAfter ?? "?").slice(0, 7)}`);
-      op.retry = { label: `Create a fresh workbench on ${branch}`, run: () => createWorkbench(branch) };
-      op.fail(`Pipeline answered "${r.validation ?? r.status}", but the workbench is still on ${(r.commitAfter ?? "?").slice(0, 7)}, ` +
-        `not ${branch}'s ${latest.slice(0, 7)}: its sync doesn't pull new git commits into an existing workbench. ` +
-        "A fresh workbench starts from the branch's latest commit (publish this one first if it has changes to keep).");
+      op.step("sync", "failed", `still at ${shortRev(r.commitAfter)}`);
+      op.retry = { label: "Try again", run: () => updateWorkbench() };
+      op.fail(`Pipeline answered "${r.validation ?? r.status}", but the workbench is at ${shortRev(r.commitAfter)}, ` +
+        `not ${branch}'s ${shortRev(latest)}. See Details for what it said.`);
+      await loadWorkbenches(wb);
     }
   } catch (e) {
-    op.fail(e);
+    if (e?.body?.causeCode === "pull_conflict" && !onConflict) {
+      op.step("sync", "failed", "conflicts");
+      op.retry = { label: "Choose which side to keep…", run: () => resolvePullConflict(wb) };
+      op.fail(e);
+      resolvePullConflict(wb);
+    } else op.fail(e);
   }
   renderUpdateButton();
+}
+
+// The branch's changes clash with the workbench's own: pull again, keeping one side on every conflict.
+async function resolvePullConflict(wb) {
+  if (App.wb !== wb) return;
+  const w = App.workbenches.find((x) => x.workbenchId === wb);
+  const r = await askFields({
+    title: `Changes clash: update workbench ${short(wb)} anyway?`,
+    message: `Some files changed both on ${w?.upstream?.branch ?? "the branch"} in ${vcsName(w)} and in this workbench. ` +
+      "Pipeline can pull again, keeping one side wherever they clash. Everything that doesn't clash comes in either way.",
+    fields: [{ id: "onConflict", label: "Where they clash, keep", value: "keepUpstream", options: [
+      { value: "keepUpstream", label: `The branch's version (the workbench's clashing changes are dropped)` },
+      { value: "keepWorkbench", label: "The workbench's version (the branch's clashing changes are dropped)" },
+    ] }],
+    ok: "Update",
+  });
+  if (r?.onConflict) await updateWorkbench(r.onConflict);
 }
 
 function readinessPill(text, cls, title = "") {
@@ -1095,6 +1514,15 @@ async function pollWorkbench(id, first) {
 }
 
 /** Wait until `wb` has settled (at or after `atLeast`, if given), narrating on `op`. Returns the settled revision. */
+// A workbench being created that's no longer the selected one: Pipeline keeps making it, so keep following it here
+// until it's ready (or fails), instead of dropping it and inviting a second create of the same thing.
+function followInBackground(op) {
+  op.note(`You picked another workbench. ${short(op.wb)} is still being made: following it until it's ready.`);
+  waitUntilSettled(op.wb, op)
+    .then((rev) => { if (op.running) op.done(`Workbench ${short(op.wb)} is ready${rev ? ` at revision ${rev}` : ""}. Pick it to read it.`); loadWorkbenches(App.wb); })
+    .catch((e) => op.fail(e));
+}
+
 async function waitUntilSettled(wb, op, atLeast = null) {
   const newer = (a, b) => (/^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) >= Number(b) : a === b);
   const deadline = Date.now() + 20 * 60_000;
@@ -1156,11 +1584,13 @@ function wireConfig() {
   $("loadOrg").addEventListener("click", () => { const org = $("org").value.trim(); if (org) loadOrg(org, org === App.config?.organizationId ? App.config.projectId : null); });
   $("org").addEventListener("keydown", (e) => e.key === "Enter" && $("loadOrg").click());
   $("projectSel").addEventListener("change", onPickProject);
+  ProjectCombo.wire();
   $("branch").addEventListener("change", changeBranch);
   $("workbench").addEventListener("change", (e) => selectWorkbench(e.target.value || null));
   $("environment").addEventListener("change", (e) => (App.env = e.target.value || null));
   $("newWorkbench").addEventListener("click", newWorkbench);
   $("deleteWorkbench").addEventListener("click", deleteWorkbench);
+  $("pushLocal").addEventListener("click", () => pushWithLocalGit());
   $("publishWorkbench").addEventListener("click", publishWorkbench);
   $("updateWorkbench").addEventListener("click", updateWorkbench);
   App.on("revision", renderUpdateButton);
@@ -1193,11 +1623,38 @@ function wireConfig() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { closeMenu(); more.focus(); } });
   // version control
   $("addVcs").addEventListener("click", async () => {
-    const repo = App.repository ?? await ask({ title: "Repository", message: "The git repo the connection is for.", value: "", placeholder: "https://github.com/owner/repo", ok: "Next" });
-    if (!repo) return;
-    const made = await createVcsConnection(repo);
+    const guess = uvcsTarget(App.repository) ? "uvcs" : "git";
+    const r = await askFields({ title: "Add a connection",
+      message: "A git connection covers the repository's owner (a GitHub user or organization); a Unity Version Control one covers its organization or server.",
+      fields: [
+        { id: "kind", label: "Version control", value: guess, options: [
+          { value: "git", label: "Git (GitHub, GitLab…)" },
+          { value: "uvcs", label: "Unity Version Control" },
+        ] },
+        { id: "repo", label: "Repository", value: App.repository ?? "", placeholder: "https://github.com/owner/repo  or  project/repo",
+          hint: "Git: the repository's https URL. Unity Version Control: the repository as your client names it (project/repo, or project@repo), " +
+            "which is taken to be on this organization's server; a full spec (project/repo@<org id>@cloud); or repo@host:port for your own server." },
+      ],
+      ok: "Next" });
+    if (!r?.repo) return;
+    const made = await createVcsConnection(r.repo, r.kind);
     if (made?.error) banner(`The VCS connection wasn't created: ${made.error}`);
     else if (made) { writePref("vcsConnectionId", made.id); loadVcsConnections(); }
+  });
+  // Deletes it in the project (Integration Manager): workbenches made with it can no longer publish.
+  $("removeVcs").addEventListener("click", async () => {
+    const id = $("cfgVcs").value;
+    const c = App.vcsConnections?.find((x) => x.id === id);
+    if (!c) return;
+    const ok = await ask({ title: `Remove ${c.name}?`,
+      message: `This deletes the connection ${c.name} (${c.gitProvider ?? c.type ?? "git"}, ${c.id}) from the project, with the credential it holds. ` +
+        "Workbenches made with it can't publish to git anymore. It can't be undone: you'd add a new connection with a new token.",
+      ok: "Remove connection", danger: true });
+    if (!ok) return;
+    try { await call("DELETE", `/api/vcs-connections/${encodeURIComponent(id)}`); }
+    catch (e) { banner(`The connection wasn't removed: ${describeError(e)}`); return; }
+    if (readPref("vcsConnectionId") === id) writePref("vcsConnectionId", null);
+    loadVcsConnections();
   });
   $("cfgVcs").addEventListener("change", async (e) => {
     let id = e.target.value;
@@ -1238,6 +1695,9 @@ async function loadVcsConnections() {
     chosen && !known ? h("option", { value: chosen }, `${short(chosen)}… (entered)`) : null,
     h("option", { value: "__enter" }, "Enter a connection id…"));
   sel.value = chosen ?? "";
+  const removable = list?.some((c) => c.id === sel.value);
+  $("removeVcs").disabled = !removable;
+  $("removeVcs").title = removable ? "Delete this connection from the project" : "Pick one of this project's connections above";
 }
 
 // What needs attention before the examples can work: marks the Configuration cards and its tab.
@@ -1550,6 +2010,25 @@ function callRow(c) {
     h("span", { class: "muted" }, `${c.ms} ms`));
 }
 
+// A failed operation's details: the call that failed, with its whole exchange, when Pipeline answered one this app
+// logged; otherwise (a refusal from this app's server, a credential sent unlogged, a network error) what came back.
+function showOpError(op) {
+  const failing = [...op.calls].reverse().find((c) => c.status >= 400 || c.status === 0);
+  const b = op.errorBody;
+  const lines = [
+    `${op.title}: failed${op.errorStatus ? ` (HTTP ${op.errorStatus})` : ""}`,
+    "",
+    op.error,
+  ];
+  if (b?.bugReport) lines.push("", "## Report", b.bugReport);
+  if (b && typeof b === "object") lines.push("", "## Response from this app's server", JSON.stringify(Object.fromEntries(Object.entries(b).filter(([k]) => k !== "bugReport")), null, 2));
+  if (op.errorStack) lines.push("", "## Where", op.errorStack);
+  if (failing?.exchange) lines.push("", `## The Pipeline call that failed: ${failing.method} ${failing.path} → ${failing.status || "no answer"}`, "", failing.exchange);
+  else lines.push("", "No Pipeline call was logged for this failure (it came from this app's server, or the request carried a credential and isn't recorded).");
+  showExchange({ opError: op, method: failing?.method ?? "", status: failing?.status ?? op.errorStatus ?? 0, path: failing?.path ?? op.title,
+    exchange: lines.join("\n"), curl: failing?.curl ?? null });
+}
+
 function showExchange(c) {
   App.selectedCall = c;
   $("exchange").textContent = c.exchange ?? "(no details)";
@@ -1567,7 +2046,10 @@ function renderOps() {
       h("div", { class: "op-head" },
         op.running ? h("span", { class: "spin" }) : h("span", { class: "dot " + (op.state === "done" ? "ok" : op.state === "failed" ? "bad" : "") }),
         h("span", { class: "t", title: op.title }, op.title), h("span", { class: "d num", "data-op": op.running ? op.id : null }, secs(op.elapsed))),
-      op.error ? h("div", { class: "note bad" }, op.error) : op.result ? h("div", { class: "note" }, op.result) : null,
+      op.error ? h("div", { class: "note bad clickable", role: "button", tabindex: "0", title: "Show the full details",
+        "aria-current": App.selectedCall?.opError === op ? "true" : null,
+        onclick: () => showOpError(op), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showOpError(op); } } },
+        op.error, h("span", { class: "more" }, " · details")) : op.result ? h("div", { class: "note" }, op.result) : null,
       op.running && op.notes.length ? h("div", { class: "note" }, op.notes[op.notes.length - 1]) : null,
       calls.length ? h("ol", { class: "calls" }, calls.map(callRow)) : null);
   });
@@ -1609,6 +2091,9 @@ async function pollActivity() {
       App.lastCall = r.last;
       Ops.changed();
       App.emit("calls");
+      // A failure's details are open, and the call that failed has just arrived: show it with them.
+      const open = App.selectedCall?.opError;
+      if (open && r.items.some((c) => c.op === open.id)) showOpError(open);
     }
   } catch { /* the server is restarting; try again */ }
   setTimeout(pollActivity, 1200);

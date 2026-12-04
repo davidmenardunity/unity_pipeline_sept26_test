@@ -12,7 +12,7 @@
     sel: null,           // { path, guid, info, meta, results: { source, preview, imports } }
     guids: new Map(),    // path → guid, as resolved this session
     tab: readPref("explorer.tab") ?? "details",
-    autoPreview: readPref("explorer.autoPreview") ?? true,
+    autoPreview: true,   // always: the viewer builds and loads on select (no button)
     viewer: null,
     openCall: null,
   };
@@ -418,9 +418,10 @@
       info.push(h("div", { class: "callout bad" }, h("span", { class: "dot bad" }), h("div", {}, h("p", {}, h("b", {}, "The preview failed.")), h("p", {}, last.error),
         h("div", { class: "actions" }, h("button", { class: "btn small primary", onclick: () => preview({ rebuild: true }) }, "Retry"), h("button", { class: "btn small", onclick: () => showTab("calls") }, "See the calls")))));
     } else if (!showing) {
+      // No button: the viewer builds (or loads the ready archive) by itself.
       const built = Archives.get(s.wb, s.rev, s.guid);
-      over = h("div", {}, h("div", { style: "margin-bottom:8px" }, built ? "The archive for this asset is ready." : `Pipeline builds a WebGL content archive for ${fileName(s.path)}, then the viewer loads it.`),
-        h("button", { class: "btn primary", onclick: () => (built ? showArchiveIfBuilt() : preview()) }, built ? "Load in the viewer" : "Build and preview"));
+      over = loadingLine(built ? "Loading the archive…" : "Starting the preview…");
+      queueMicrotask(() => { if (EX.sel === s && EX.tab === "viewer" && !previewOp(s.path)) (built ? showArchiveIfBuilt() : preview()); });
     }
     let progressBox = !!run;
     // A scene: its own loading, then how to play it (hidden while the mouse is captured).
@@ -452,9 +453,7 @@
       showing ? h("span", { class: "chip" }, `${fileName(s.path).replace(/\.[^.]+$/, "")}${built?.artifact ?? ".ca"}`) : h("span", { class: "chip" }, v?.ready ? "player ready" : v ? "player starting…" : "player not started"),
       showing && built ? h("span", { class: "muted small" }, `from the ${built.platform} environment ${short(built.environmentId)}`) : null,
       scene && showing && v?.scene?.state === "loaded" ? h("span", { class: "muted small" }, `${v.scene.objects} objects${v.scene.camera ? ` · from its camera "${v.scene.camera}"` : ""}`) : null,
-      h("span", { class: "grow" }),
-      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: EX.autoPreview ? true : null, onchange: (e) => { EX.autoPreview = e.target.checked; writePref("explorer.autoPreview", EX.autoPreview); } }), "Preview on select"),
-      canPreview(s.path) && s.guid && !run ? h("button", { class: "btn small", onclick: () => preview({ rebuild: true }) }, showing ? "Rebuild" : "Build") : null);
+      h("span", { class: "grow" }));
     StageComments.render();
     put($("exViewerInfo"), info,
       h("p", { class: "muted small", style: "margin:0" }, scene

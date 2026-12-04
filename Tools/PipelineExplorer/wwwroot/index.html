@@ -27,11 +27,12 @@
     <span id="readiness" class="pill">no workbench</span>
     <span class="grow"></span>
     <button id="newWorkbench" class="btn small" type="button">New workbench</button>
-    <button id="updateWorkbench" class="btn small primary" type="button" hidden title="Bring this workbench up to date with its git branch">Update from git…</button>
-    <button id="publishWorkbench" class="btn small" type="button" title="Push this workbench's changes to the git branch it was made from">Publish to git…</button>
+    <button id="updateWorkbench" class="btn small primary" type="button" hidden title="Fetch the branch's changes and merge them into this workbench">Update…</button>
+    <button id="publishWorkbench" class="btn small" type="button" title="Put this workbench's changes on the branch it was made from">Publish…</button>
     <div class="menu-wrap">
       <button id="wbMore" class="btn small ghost" type="button" aria-label="More workbench actions" aria-haspopup="menu" aria-expanded="false"><i class="ph ph-dots-three"></i></button>
       <div class="menu" id="wbMenu" role="menu" hidden>
+        <button id="pushLocal" class="menu-item" role="menuitem" type="button" title="Commit this workbench's changes and push them with this computer's git, without Pipeline's publish"><i class="ph ph-git-commit"></i>Push with local git…</button>
         <button id="deleteWorkbench" class="menu-item danger" role="menuitem" type="button"><i class="ph ph-trash"></i>Delete workbench…</button>
       </div>
     </div>
@@ -210,7 +211,7 @@
           <dt><label for="org">Org</label></dt>
           <dd class="inline"><input id="org" placeholder="numeric org id" title="Your org's numeric id"><button id="loadOrg" class="btn small" type="button">Load</button></dd>
           <dt></dt><dd id="orgName" class="muted small"></dd>
-          <dt><label for="projectSel">Project</label></dt><dd><select id="projectSel"></select></dd>
+          <dt><label for="projectSearch">Project</label></dt><dd><div class="combo" id="projectCombo"><input id="projectSearch" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="projectList" placeholder="Pick or type to search projects" autocomplete="off" spellcheck="false"><i class="ph ph-caret-down" aria-hidden="true"></i><div id="projectList" class="combo-list" role="listbox" hidden></div></div><select id="projectSel" hidden></select></dd>
         </dl>
       </section>
       <section class="card" id="cardService" aria-labelledby="hService">
@@ -224,7 +225,7 @@
           <dt><label for="cfgVcs">Connection</label></dt><dd><select id="cfgVcs"></select></dd>
         </dl>
         <p class="muted small">New workbench uses this connection. Only a workbench made with one can publish to git.</p>
-        <div class="card-actions"><button id="addVcs" class="btn small" type="button">Add connection…</button></div>
+        <div class="card-actions"><button id="addVcs" class="btn small" type="button">Add connection…</button><button id="removeVcs" class="btn small ghost" type="button" disabled title="Pick one of this project's connections above">Remove connection…</button></div>
       </section>
       <section class="card" id="cardEnv" aria-labelledby="hEnv">
         <h2 id="hEnv"><i class="ph ph-desktop-tower"></i>Environments <span class="grow"></span><span id="cfgEnvWb" class="muted small"></span></h2>

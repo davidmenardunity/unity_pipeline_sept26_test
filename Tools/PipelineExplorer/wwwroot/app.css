@@ -175,6 +175,16 @@ button.pill:hover { background: var(--control-hover); border-color: var(--border
 .kv dd > select, .kv dd > input { width: 100%; }
 .kv dd.inline { display: flex; gap: 6px; }
 .kv dd.inline > :first-child { flex: 1; min-width: 0; }
+.combo { position: relative; }
+.combo > input { width: 100%; padding-right: 26px; text-overflow: ellipsis; }
+.combo > i { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--foreground-muted); cursor: pointer; }
+.combo-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 2px); max-height: 320px; overflow-y: auto; background: var(--surface-overlay); border: 1px solid var(--border-strong); border-radius: var(--radius-sm, 4px); box-shadow: 0 6px 18px rgba(0,0,0,.35); padding: 2px 0; }
+.combo-item { display: flex; justify-content: space-between; gap: 10px; padding: 4px 8px; cursor: pointer; white-space: nowrap; }
+.combo-item > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.combo-item.active { background: var(--control-hover, rgba(127,127,127,.2)); }
+.combo-item.current > span:first-child { font-weight: 600; }
+.combo-item.extra { border-top: 1px solid var(--border); color: var(--foreground-muted); }
+.combo-note { padding: 3px 8px; font-size: 11px; color: var(--foreground-muted); }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ex-config { gap: 6px; }
 .ex-config .ph { font-size: var(--icon-sm); }
@@ -476,6 +486,9 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--surface-sunken); bor
 .op-head .d { color: var(--muted); font-size: 12px; }
 .op .note { color: var(--muted); font-size: 12px; padding-left: 20px; white-space: pre-wrap; }
 .op .note.bad { color: var(--bad); }
+.op .note.clickable { cursor: pointer; border-radius: 4px; }
+.op .note.clickable:hover, .op .note.clickable[aria-current="true"] { background: var(--surface-hover, rgba(127,127,127,.12)); }
+.op .note.clickable .more { color: var(--muted); text-decoration: underline; }
 .op .calls { margin: 4px 0 0 14px; }
 .op.stopped .op-head .t { color: var(--muted); }
 .exchange { margin: 10px 16px; max-height: none; white-space: pre-wrap; word-break: break-all; }

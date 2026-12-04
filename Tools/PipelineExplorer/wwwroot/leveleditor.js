@@ -48,7 +48,7 @@
     onFile: (path) => (/\.unity$/i.test(path) ? openScene(path) : banner(`Drag ${fileName(path)} into the view to add it to the scene.`, "info")),
   });
 
-  App.register({ id: "level", name: "Level editor", desc: "Rebuild a scene in a web runtime, add and move prefabs, save it back to the workbench." });
+  App.register({ id: "level", name: "Level editor", desc: "Rebuild a scene in a web runtime, add and move prefabs, save it back to the workbench.", unsaved: () => dirtyCount() });
 
   App.on("revision", async ({ wb, revision }) => {
     $("leRev").textContent = revision ? `rev ${revision}` : "";

@@ -48,19 +48,20 @@
   // First time (or after a workbench went away): the remembered pick, else a sensible default. The left
   // side starts on the workbench the other examples use; the right on another branch that has a workbench.
   function ensureSides() {
-    if (!CM.viewers || !App.workbenches.length || !App.branches?.length) return;
+    const keys = allBranchKeys();
+    if (!CM.viewers || !App.workbenches.length || !keys.length) return;
     for (const key of KEYS) {
       const side = CM.sides[key];
       if (side && (!side.wb || exists(side.wb))) continue;
       const pick = CM.picks[key];
       if (pick?.wb && exists(pick.wb)) { openSide(key, pick.branch, pick.wb); continue; }
       if (key === "A") {
-        const branch = App.gitBranchOf(App.wb) ?? App.branch ?? App.branches[0];
-        openSide("A", branch, App.wb && exists(App.wb) ? App.wb : workbenchesOn(branch)[0]?.workbenchId ?? null);
+        const branch = branchKeyOf(App.workbenches.find((w) => w.workbenchId === App.wb)) ?? App.branch ?? keys[0];
+        openSide("A", branch, App.wb && exists(App.wb) ? App.wb : workbenchesOnKey(branch)[0]?.workbenchId ?? null);
       } else {
         const a = CM.sides.A?.branch;
-        const branch = App.branches.find((b) => b !== a && workbenchesOn(b).length) ?? App.branches.find((b) => b !== a) ?? a;
-        openSide("B", branch, workbenchesOn(branch).find((w) => w.workbenchId !== CM.sides.A?.wb)?.workbenchId ?? null);
+        const branch = keys.find((b) => b !== a && workbenchesOnKey(b).length) ?? keys.find((b) => b !== a) ?? a;
+        openSide("B", branch, workbenchesOnKey(branch).find((w) => w.workbenchId !== CM.sides.A?.wb)?.workbenchId ?? null);
       }
     }
   }
@@ -78,8 +79,8 @@
     if (key === "A") { $("cmRev").textContent = ""; tree.open(wb, null); }
     renderAll();
     if (!wb) return;
-    const op = side.op = Ops.start({ title: `Open ${branch} for comparison (${LABEL[key].toLowerCase()})`, kind: "compare-read", example: "compare",
-      steps: [{ id: "validating", label: `Workbench ${short(wb)} on ${branch}` }, { id: "settled", label: "Ready to read" }] });
+    const op = side.op = Ops.start({ title: `Open ${branchLabel(branch)} for comparison (${LABEL[key].toLowerCase()})`, kind: "compare-read", example: "compare",
+      steps: [{ id: "validating", label: `Workbench ${short(wb)} on ${branchLabel(branch)}` }, { id: "settled", label: "Ready to read" }] });
     op.quiet = true;
     try {
       side.rev = await waitUntilSettled(wb, op);
@@ -98,15 +99,15 @@
   }
 
   function pickBranch(key, branch) {
-    const others = workbenchesOn(branch).filter((w) => w.workbenchId !== CM.sides[key === "A" ? "B" : "A"]?.wb);
-    openSide(key, branch, (others[0] ?? workbenchesOn(branch)[0])?.workbenchId ?? null);
+    const others = workbenchesOnKey(branch).filter((w) => w.workbenchId !== CM.sides[key === "A" ? "B" : "A"]?.wb);
+    openSide(key, branch, (others[0] ?? workbenchesOnKey(branch)[0])?.workbenchId ?? null);
   }
 
   async function createFor(key) {
     const branch = CM.sides[key]?.branch;
     if (!branch) return;
     renderPickers();
-    const id = await createWorkbench(branch, App.repository, { select: false, example: "compare" });
+    const id = await createWorkbenchOn(branch, { select: false, example: "compare" });
     if (id && CM.sides[key]?.branch === branch) openSide(key, branch, id);
   }
 
@@ -130,7 +131,7 @@
   async function readSide(side, path) {
     side.state = "reading";
     renderAll();
-    const op = Ops.start({ title: `Read ${fileName(path)} on ${side.branch}`, kind: "compare-read", asset: path, example: "compare",
+    const op = Ops.start({ title: `Read ${fileName(path)} on ${branchLabel(side.branch)}`, kind: "compare-read", asset: path, example: "compare",
       steps: [{ id: "guid", label: "Find the asset" }] });
     op.quiet = true;
     const current = () => CM.path === path && CM.sides[side.key] === side;
@@ -165,7 +166,7 @@
     if (viewer.shown?.key === k) return;
     if (Ops.running().find((o) => o.kind === "compare-preview" && o.archiveKey === k)) return;
     viewer.ensure("compare");
-    const op = Ops.start({ title: `Preview ${fileName(path)} on ${side.branch}`, kind: "compare-preview", asset: path, example: "compare",
+    const op = Ops.start({ title: `Preview ${fileName(path)} on ${branchLabel(side.branch)}`, kind: "compare-preview", asset: path, example: "compare",
       steps: [{ id: "archive", label: "Pipeline builds the WebGL content archive" }, { id: "load", label: "Load it in the viewer" }] });
     op.archiveKey = k;
     op.retry = { label: "Retry the preview", run: () => preview(key, side, path) };
@@ -182,7 +183,7 @@
     const { A: a, B: b } = CM.sides;
     if (a.info?.fileHash && a.info.fileHash === b.info?.fileHash) { CM.diff = { same: true }; renderBody(); return; }
     const op = Ops.start({ title: `Diff ${fileName(path)}`, kind: "compare-read", asset: path, example: "compare",
-      steps: [{ id: "a", label: `Download from ${a.branch}` }, { id: "b", label: `Download from ${b.branch}` }, { id: "diff", label: "Compare lines" }] });
+      steps: [{ id: "a", label: `Download from ${branchLabel(a.branch)}` }, { id: "b", label: `Download from ${branchLabel(b.branch)}` }, { id: "diff", label: "Compare lines" }] });
     CM.diff = { op };
     renderBody();
     try {
@@ -218,7 +219,7 @@
         if (latest?.readiness !== "settled" || !latest.settledRevision || latest.settledRevision === s.rev) continue;
         if (/^\d+$/.test(latest.settledRevision) && Number(latest.settledRevision) < Number(s.rev)) continue;
         const was = s.rev;
-        Ops.start({ title: `${s.branch}: workbench ${short(s.wb)} moved to revision ${latest.settledRevision}`, kind: "revision", example: "compare" })
+        Ops.start({ title: `${branchLabel(s.branch)}: workbench ${short(s.wb)} moved to revision ${latest.settledRevision}`, kind: "revision", example: "compare" })
           .note(`A change was pushed to it. Was revision ${was}.`).done(`Comparing with revision ${latest.settledRevision} (was ${was})`);
         s.rev = latest.settledRevision;
         CM.diff = null;
@@ -247,23 +248,23 @@
     if (!CM.viewers) return;
     for (const key of KEYS) {
       const side = CM.sides[key];
-      const creating = side && Ops.running().find((o) => o.kind === "workbench" && o.creating && o.branch === side.branch);
-      const sig = JSON.stringify([App.branches, App.workbenches.map((w) => w.workbenchId), side?.branch, side?.wb, side?.state, !!creating]);
+      const creating = side && Ops.running().find((o) => o.kind === "workbench" && o.creating && o.branch === parseBranchKey(side.branch).branch);
+      const sig = JSON.stringify([allBranchKeys(), App.workbenches.map((w) => [w.workbenchId, w.upstream?.behind]), side?.branch, side?.wb, side?.state, !!creating]);
       if (pickerState[key] === sig) continue;
       pickerState[key] = sig;
       const branchSel = h("select", { "aria-label": `${LABEL[key]} side: branch`, onchange: (e) => pickBranch(key, e.target.value) },
         side ? null : h("option", { value: "" }, "…"),
-        (App.branches ?? []).map((b) => h("option", { value: b, selected: b === side?.branch ? true : null }, `${b}${workbenchesOn(b).length ? "" : " (no workbench)"}`)));
+        allBranchKeys().map((b) => h("option", { value: b, selected: b === side?.branch ? true : null }, `${branchLabel(b)}${workbenchesOnKey(b).length ? "" : " (no workbench)"}`)));
       const wbSel = h("select", { "aria-label": `${LABEL[key]} side: workbench`, onchange: (e) => openSide(key, side.branch, e.target.value || null) },
-        side ? workbenchOptions(side.branch) : h("option", { value: "" }, "…"));
+        side ? workbenchOptionsFor(side.branch) : h("option", { value: "" }, "…"));
       if (side) wbSel.value = side.wb ?? "";
       put($(`cm${key}Pick`),
         h("span", { class: "side-label" }, LABEL[key]),
         h("label", { class: "field-inline" }, h("span", {}, "Branch"), branchSel),
         h("label", { class: "field-inline grow" }, h("span", {}, "Workbench"), wbSel),
         creating ? h("span", { class: "muted small" }, h("span", { class: "spin" }), " creating…")
-          : side && !side.wb ? h("button", { class: "btn small primary", type: "button", onclick: () => createFor(key) }, `Create on ${side.branch}`)
-          : side ? h("button", { class: "btn small ghost", type: "button", title: `Create another workbench on ${side.branch}`, "aria-label": `Create another workbench on ${side.branch}`,
+          : side && !side.wb ? h("button", { class: "btn small primary", type: "button", onclick: () => createFor(key) }, `Create on ${branchLabel(side.branch)}`)
+          : side ? h("button", { class: "btn small ghost", type: "button", title: `Create another workbench on ${branchLabel(side.branch)}`, "aria-label": `Create another workbench on ${branchLabel(side.branch)}`,
               onclick: () => createFor(key) }, h("i", { class: "ph ph-plus" })) : null);
     }
   }
@@ -281,11 +282,10 @@
       put(title,
         side?.wb ? h("span", { class: "muted mono" }, side.rev ? `workbench ${short(side.wb)} · rev ${side.rev}` : `workbench ${short(side.wb)}`) : h("span", { class: "muted" }, "no workbench"),
         h("span", { class: "grow" }),
-        showing ? h("span", { class: "chip" }, "showing") : null,
-        side?.guid && canPreviewObject(CM.path) && !run ? h("button", { class: "btn small ghost", onclick: () => { Archives.built.delete(k); v.clear(); preview(key, side, CM.path); } }, "Rebuild") : null);
+        showing ? h("span", { class: "chip" }, "showing") : null);
       let over = null, progressBox = false;
       if (!side) over = h("div", { class: "loading-line", style: "color:inherit;justify-content:center" }, h("span", { class: "spin" }), "Listing the workbenches…");
-      else if (side.state === "no-workbench") over = h("div", {}, h("b", {}, `No workbench on ${side.branch}.`), h("div", {}, "Pick another, or create one, above."));
+      else if (side.state === "no-workbench") over = h("div", {}, h("b", {}, `No workbench on ${branchLabel(side.branch)}.`), h("div", {}, "Pick another, or create one, above."));
       else if (side.state === "settling") over = h("div", { class: "loading-line", style: "color:inherit;justify-content:center" }, h("span", { class: "spin" }), "Waiting for the workbench to be ready…");
       else if (side.state === "error") over = h("div", {}, h("b", {}, "Couldn't read this side."), h("div", {}, side.error),
         h("button", { class: "btn small", style: "margin-top:6px", onclick: () => { const { branch, wb } = side; CM.sides[key] = null; openSide(key, branch, wb); } }, "Try again"));
@@ -296,7 +296,12 @@
       else if (run) { over = h("div", { style: "text-align:left" }, playerStartingEl(v), stepsEl(run)); progressBox = true; }
       else if (failed) over = h("div", {}, h("b", {}, "The preview failed."), h("div", { style: "margin:6px 0" }, failed.error?.split("\n")[0]),
         h("button", { class: "btn small primary", onclick: () => preview(key, side, CM.path) }, "Retry"));
-      else if (!showing && side.state === "ready") over = h("button", { class: "btn primary", onclick: () => preview(key, side, CM.path) }, "Build and preview");
+      else if (!showing && side.state === "ready") {
+        // No button: it builds (or loads the ready archive) by itself.
+        over = h("div", { class: "loading-line", style: "color:inherit;justify-content:center" }, h("span", { class: "spin" }), "Starting the preview…");
+        const path = CM.path;
+        queueMicrotask(() => { if (CM.path === path && CM.sides[key] === side) preview(key, side, path); });
+      }
       if (!over && playerStartingEl(v)) { over = playerStartingEl(v); progressBox = true; }
       if (v.failed) { over = h("div", {}, v.failed); progressBox = false; }
       // Progress sits at the bottom, out of the model's way; prompts with nothing behind them stay centered.
@@ -329,7 +334,7 @@
     const previewsKnown = previewable && ha && hb;
     const samePreview = previewsKnown && ha === hb;
     rows.push(["Preview archive", ha ?? (previewable ? "building…" : "—"), hb ?? (previewable ? "building…" : "—")]);
-    const name = (side) => side.branch === (side === a ? b : a).branch ? `${side.branch} (${short(side.wb ?? "")})` : side.branch;
+    const name = (side) => side.branch === (side === a ? b : a).branch ? `${branchLabel(side.branch)} (${short(side.wb ?? "")})` : branchLabel(side.branch);
     let summary = null;
     if (ready) {
       const same = sameFile && sameMeta && (!previewable || samePreview);

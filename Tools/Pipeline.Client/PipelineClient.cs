@@ -88,6 +88,31 @@ public sealed class PipelineClient : IDisposable
     readonly SemaphoreSlim exchanging = new(1, 1);
 
     /// <summary>
+    /// For a service account: what the last token exchange was asked (its URL; the key is never part of it) and the
+    /// claims of the token it gave (the JWT's payload, not the token), to tell a project token from an organization one.
+    /// </summary>
+    public (string Url, JsonElement Claims)? LastExchange { get; private set; }
+
+    /// <summary>A service account's exchanged token, fetched now if none is held; then <see cref="LastExchange"/>.</summary>
+    public async Task<(string Url, JsonElement Claims)?> ExchangeNowAsync(CancellationToken ct = default)
+    {
+        if (!IsServiceAccount) return null;
+        exchanged = null;
+        await AccessTokenAsync(ct).ConfigureAwait(false);
+        return LastExchange;
+    }
+
+    static JsonElement JwtPayload(string jwt)
+    {
+        var parts = jwt.Split('.');
+        if (parts.Length < 2) return JsonDocument.Parse("{}").RootElement.Clone();
+        var b64 = parts[1].Replace('-', '+').Replace('_', '/');
+        b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
+        try { using var d = JsonDocument.Parse(Convert.FromBase64String(b64)); return d.RootElement.Clone(); }
+        catch (Exception e) when (e is FormatException or JsonException) { return JsonDocument.Parse("{}").RootElement.Clone(); }
+    }
+
+    /// <summary>
     /// The bearer to send: for a service account key ("Basic …") a project token from the token exchange, kept
     /// until shortly before its hour is up; for a Genesis token (issuer unity-ads, or opaque), the Unity
     /// Services token it exchanges for, since 1.0 refuses Genesis issuers (401 Jwt_issuer_is_not_configured);
@@ -128,6 +153,7 @@ public sealed class PipelineClient : IDisposable
                         ?? throw new PipelineApiException("POST", "auth/v1/token-exchange", status, null, "no accessToken in the exchange's answer", null, false);
             var until = (TokenInfo.Inspect(token).ExpiresAt?.UtcDateTime ?? DateTime.UtcNow.AddHours(1)) - TimeSpan.FromMinutes(5);
             exchanged = (token, until);
+            LastExchange = (url, JwtPayload(token));
             return token;
         }
         finally { exchanging.Release(); }
@@ -360,8 +386,9 @@ public sealed class PipelineClient : IDisposable
                 string? S(string name) => c[name]?.GetValueKind() == JsonValueKind.String ? c[name]!.GetValue<string>() : null;
                 var target = S("target");
                 var providerHost = S("providerHost");
+                var uvcs = S("providerType") == "Uvcs";
                 all.Add(new VcsConnection(S("connectionId") ?? "", target ?? S("connectionId") ?? "", S("providerType"),
-                    S("cloneUrl") ?? (providerHost is not null && target is not null ? $"https://{providerHost}/{target}" : null),
+                    uvcs ? target : S("cloneUrl") ?? (providerHost is not null && target is not null ? $"https://{providerHost}/{target}" : null),
                     S("scope"), S("revoked") is not null || S("locked") is not null));
             }
             next = page["next"]?.GetValueKind() == JsonValueKind.String ? page["next"]!.GetValue<string>() : null;
@@ -371,20 +398,75 @@ public sealed class PipelineClient : IDisposable
     }
 
     /// <summary>
+    /// The host a connection names: for GitHub.com the API host (Integration Manager refuses "github.com", UIM0202);
+    /// a GitHub Enterprise Server or GitLab by its web host.
+    /// </summary>
+    internal static string ProviderHost(string provider, string host) =>
+        provider == "GitHub" && host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || host.Equals("www.github.com", StringComparison.OrdinalIgnoreCase)
+            ? "api.github.com" : host;
+
+    /// <summary>A Unity Version Control organization or server, as Integration Manager connects it.</summary>
+    /// <param name="Target">The organization, <c>org@cloud</c>, or a self-hosted server, <c>[ssl:]host:port</c>.</param>
+    /// <param name="ProviderHost">For a self-hosted server, its <c>host:port</c>; null in the cloud (Integration Manager uses the environment's host).</param>
+    public sealed record UvcsTarget(string Target, bool Cloud, string? ProviderHost);
+
+    /// <summary>
+    /// Whether <paramref name="repository"/> names a Unity Version Control repository rather than a git URL:
+    /// <c>repo@org@cloud</c>, <c>org@cloud</c>, <c>repo@[ssl:]host:port</c> or <c>[ssl:]host:port</c>. A connection
+    /// can't target one repository (UIM0309), so the repository's organization or server is what's connected.
+    /// </summary>
+    public static UvcsTarget? ParseUvcs(string repository)
+    {
+        var s = repository.Trim();
+        if (s.Length == 0 || s.Contains("://", StringComparison.Ordinal) || s.Any(char.IsWhiteSpace)) return null;
+        if (s.EndsWith("@cloud", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = s.Split('@');
+            return parts.Length is 2 or 3 && parts.All(p => p.Length > 0) ? new UvcsTarget($"{parts[^2]}@cloud", true, null) : null;
+        }
+        var server = s.Contains('@') ? s[(s.LastIndexOf('@') + 1)..] : s;
+        var bare = server.StartsWith("ssl:", StringComparison.OrdinalIgnoreCase) ? server[4..] : server;
+        var colon = bare.LastIndexOf(':');
+        return colon > 0 && int.TryParse(bare[(colon + 1)..], out var port) && port is > 0 and < 65536 ? new UvcsTarget(server, false, bare) : null;
+    }
+
+    /// <summary>
     /// Connect the project to a repository host's organization, group or server (a single repository is
-    /// refused, UIM0309). <paramref name="repositoryUrl"/> names it: https://github.com/owner/repo connects
-    /// "owner" on github.com. Returns the connection as JSON.
+    /// refused, UIM0309). <paramref name="repository"/> names it: https://github.com/owner/repo connects
+    /// "owner" on github.com; a Unity Version Control repository, <c>repo@org@cloud</c>, connects <c>org@cloud</c>,
+    /// and <c>repo@host:port</c> that server (which also needs <paramref name="user"/>). <paramref name="authType"/> is
+    /// the UVCS working mode the credential belongs to (default: SSOWorkingMode in the cloud, UPWorkingMode on a server).
+    /// Returns the connection as JSON.
     /// </summary>
     /// <remarks>Sent directly, not through SendAsync: the body carries the credential, and the activity log records bodies.</remarks>
-    public async Task<byte[]> CreateVcsConnectionAsync(string repositoryUrl, string credential, CancellationToken ct = default)
+    public async Task<byte[]> CreateVcsConnectionAsync(string repository, string credential, string? user = null, string? authType = null, CancellationToken ct = default)
     {
-        var uri = new Uri(repositoryUrl.Trim().Replace(".git", ""));
-        var owner = uri.AbsolutePath.Trim('/').Split('/')[0];
-        var provider = uri.Host.Contains("github", StringComparison.OrdinalIgnoreCase) ? "GitHub"
-            : uri.Host.Contains("gitlab", StringComparison.OrdinalIgnoreCase) ? "GitLab" : "Generic";
-        var body = provider == "Generic"
-            ? JsonSerializer.Serialize(new { providerType = provider, credential, target = $"{uri.Scheme}://{uri.Host}/{owner}" })
-            : JsonSerializer.Serialize(new { providerType = provider, credential, providerHost = uri.Host, target = owner });
+        string body;
+        if (ParseUvcs(repository) is { } uvcs)
+        {
+            if (!uvcs.Cloud && string.IsNullOrWhiteSpace(user))
+                throw new ArgumentException("a self-hosted Unity Version Control server needs the user the credential belongs to");
+            body = JsonSerializer.Serialize(new
+            {
+                providerType = "Uvcs",
+                credential,
+                authType = authType ?? (uvcs.Cloud ? "SSOWorkingMode" : "UPWorkingMode"),
+                target = uvcs.Target,
+                providerHost = uvcs.ProviderHost,
+                uvcsEnvironment = uvcs.Cloud ? (Config.Environment == "production" ? "prd" : "stg") : null,
+                user = string.IsNullOrWhiteSpace(user) ? null : user.Trim(),
+            });
+        }
+        else
+        {
+            var uri = new Uri(repository.Trim().Replace(".git", ""));
+            var owner = uri.AbsolutePath.Trim('/').Split('/')[0];
+            var provider = uri.Host.Contains("github", StringComparison.OrdinalIgnoreCase) ? "GitHub"
+                : uri.Host.Contains("gitlab", StringComparison.OrdinalIgnoreCase) ? "GitLab" : "Generic";
+            body = provider == "Generic"
+                ? JsonSerializer.Serialize(new { providerType = provider, credential, target = $"{uri.Scheme}://{uri.Host}/{owner}" })
+                : JsonSerializer.Serialize(new { providerType = provider, credential, providerHost = ProviderHost(provider, uri.Host), target = owner });
+        }
         var url = $"{clientBase}/connections";
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -595,7 +677,9 @@ public sealed class PipelineClient : IDisposable
     }
 
     /// <summary>
-    /// A git workbench on <paramref name="branch"/>. Sent with one Idempotency-Key, again after each
+    /// A workbench on <paramref name="branch"/>: from git (<paramref name="repositoryUrl"/> is the repo's URL) or, with
+    /// <paramref name="type"/> "uvcs", from Unity Version Control (<paramref name="repositoryUrl"/> is the repository's
+    /// name, such as <c>Game/Game</c>, on the organization's server). Sent with one Idempotency-Key, again after each
     /// <c>202</c> without a body (the project service was starting and nothing was created).
     /// </summary>
     /// <remarks>
@@ -603,9 +687,9 @@ public sealed class PipelineClient : IDisposable
     /// lets it publish back; without one it clones the public URL, read-only.
     /// </remarks>
     public async Task<Workbench> CreateWorkbenchAsync(string repositoryUrl, string branch, string? name = null, CancellationToken ct = default,
-        string? vcsConnectionId = null, string? projectDirectory = null, string? editorVersion = null)
+        string? vcsConnectionId = null, string? projectDirectory = null, string? editorVersion = null, string type = "git")
     {
-        var body = new JsonObject { ["type"] = "git", ["branch"] = branch, ["repo"] = repositoryUrl };
+        var body = new JsonObject { ["type"] = type, ["branch"] = branch, ["repo"] = repositoryUrl };
         if (!string.IsNullOrWhiteSpace(name)) body["name"] = name.Trim();
         if (!string.IsNullOrWhiteSpace(vcsConnectionId)) body["vcsConnectionId"] = vcsConnectionId.Trim();
         if (!string.IsNullOrWhiteSpace(projectDirectory)) body["projectDirectory"] = projectDirectory.Trim().Trim('/');
@@ -960,17 +1044,22 @@ public sealed class PipelineClient : IDisposable
     /// publish_conflict), publishes on a new branch instead and says "drafted"; waits out a head still being
     /// validated (publish_gate_closed) and another publish (operation_in_progress).
     /// </summary>
+    /// <summary>
+    /// Publish the workbench to the branch it was made from; on <c>publish_conflict</c>, on a new branch instead.
+    /// <paramref name="branchName"/> publishes on that new branch from the start (publishOnBranch), leaving the source branch alone.
+    /// </summary>
     public async Task<PublishResult> PublishAsync(string workbenchId, string? message = null,
-        IProgress<string>? progress = null, CancellationToken ct = default)
+        IProgress<string>? progress = null, CancellationToken ct = default, string? branchName = null)
     {
         var url = $"{Wb(workbenchId)}/publishes";
-        var onBranch = false;
+        var onBranch = !string.IsNullOrWhiteSpace(branchName);
         var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(15);
         while (true)
         {
             var body = new JsonObject();
             if (message is not null) body["message"] = message;
             if (onBranch) body["publishOnBranch"] = true;
+            if (onBranch && !string.IsNullOrWhiteSpace(branchName)) body["branchName"] = branchName.Trim();
             var a = await ReadAsync(HttpMethod.Post, url, body, "application/json", progress, ct, TimeSpan.FromMinutes(6),
                 timeout: TimeSpan.FromMinutes(15)).ConfigureAwait(false);
             var text = System.Text.Encoding.UTF8.GetString(a.Body);
